@@ -1,8 +1,10 @@
 'use strict';
 
 const { HttpError } = require('./errors');
+const { isSelectable } = require('./folders');
 
 const TEST_TIMEOUT_MS = 20000;
+const MAX_FOLDER_NAMES = 500; // enough for the folder picker without an unbounded response
 const CERT_CODES = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|HOSTNAME_MISMATCH/i;
 const NETWORK_CODES = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|TIMEOUT/i;
 
@@ -34,11 +36,11 @@ function withTimeout(promise, ms) {
 async function testConnection({ endpoint, user, pass, verifyCert, clientFactory, timeoutMs = TEST_TIMEOUT_MS }) {
   const client = clientFactory(endpoint, { user, pass }, { verifyCert });
   try {
-    const folders = await withTimeout((async () => {
+    const selectable = await withTimeout((async () => {
       await client.connect();
-      return (await client.list()).length;
+      return (await client.list()).filter(isSelectable);
     })(), timeoutMs);
-    return { folders };
+    return { folders: selectable.length, names: selectable.slice(0, MAX_FOLDER_NAMES).map((f) => f.path) };
   } catch (err) {
     throw new HttpError(422, friendlyMessage(err));
   } finally {

@@ -87,7 +87,7 @@ class FakeClient {
 
   async* fetch() {
     for (const m of this.server.folders.get(this.lockedPath).msgs) {
-      yield { uid: m.uid, envelope: m.envelope, size: m.source.length };
+      yield { uid: m.uid, envelope: m.envelope, size: m.source.length, internalDate: m.internalDate };
     }
   }
 

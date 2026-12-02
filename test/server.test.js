@@ -157,7 +157,7 @@ test('test-connection logs in read-only and reports the folder count', async () 
   const session = await login(app);
   const { res, json } = await call(app, 'POST', '/api/test-connection', { ...session, body: testBody() });
   assert.equal(res.status, 200);
-  assert.deepEqual({ ok: json.ok, folders: json.folders }, { ok: true, folders: 1 });
+  assert.deepEqual({ ok: json.ok, folders: json.folders, names: json.names }, { ok: true, folders: 1, names: ['INBOX'] });
   await app.close();
 });
 

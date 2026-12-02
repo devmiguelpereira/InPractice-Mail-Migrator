@@ -301,3 +301,16 @@ test('the next message is downloaded while the current one is still being append
   // INBOX has two pending messages (uids 2 and 3): uid 3 must be requested before the first append ends
   assert.ok(events.indexOf('fetch:3') < events.indexOf('append:end'), events.join(','));
 });
+
+test('the date window copies only messages that arrived inside it, and verification agrees', async () => {
+  const servers = buildServers();
+  servers.src.addMessage('INBOX', { id: '<old@t>', subject: 'old', date: new Date('2020-01-10T12:00:00Z') });
+  servers.src.addMessage('INBOX', { id: '<edge@t>', subject: 'edge', date: new Date('2024-12-31T23:30:00Z') });
+  servers.src.addMessage('INBOX', { id: '<new@t>', subject: 'new', date: new Date('2025-01-01T00:00:00Z') });
+  const { final, status, log } = await run(makeJob({ since: '2024-01-01', until: '2024-12-31' }), servers);
+  assert.equal(final, 'done');
+  const inbox = servers.dst.subjects('INBOX');
+  assert.deepEqual(inbox, ['edge', 'no id', 'one', 'two']); // 'old' and 'new' are outside the window; 31 Dec is inclusive
+  assert.equal(status.totals.missing, 0);
+  assert.match(log, /filtro de datas aplicado \(4 de 6 mensagens\)/);
+});

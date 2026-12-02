@@ -104,6 +104,19 @@
         <label>Tamanho máx. por e-mail (MB, 0 = sem limite)
           <input id="maxsize" type="number" min="0" max="500" value="0" class="short"></label>
       </div>
+      <div class="inline gap">
+        <label>Mensagens desde <input type="date" id="since"></label>
+        <label>até (inclusive) <input type="date" id="until"></label>
+        <span class="mute">Opcional; usa a data de chegada da mensagem.</span>
+      </div>
+      <div id="folderPicker" class="gap" hidden>
+        <label>Pastas a migrar (lidas da primeira conta de origem; desmarque as que não quer)</label>
+        <div class="inline">
+          <button type="button" id="foldersAll">Marcar todas</button>
+          <button type="button" id="foldersNone">Desmarcar todas</button>
+        </div>
+        <div id="folderList" class="folders"></div>
+      </div>
       <label class="gap">Pastas a ignorar (uma por linha, aceita *)</label>
       <textarea id="exclude" rows="2" placeholder="Spam&#10;Trash"></textarea>
       <p id="formError" class="err"></p>

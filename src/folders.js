@@ -102,4 +102,4 @@ function messageKey(envelope = {}) {
   return `h:${crypto.createHash('sha1').update(raw).digest('hex')}`;
 }
 
-module.exports = { detectPrefix, mapFolder, planFolders, messageKey, globToRegExp, isExcluded };
+module.exports = { detectPrefix, mapFolder, planFolders, messageKey, globToRegExp, isExcluded, isSelectable };

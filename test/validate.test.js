@@ -1,0 +1,34 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { validateJobInput } = require('../src/validate');
+
+const config = { allowedPorts: [143, 993], maxAccounts: 200, allowPrivateHosts: true };
+const lookup = async () => [{ address: '203.0.113.5' }];
+const body = (options = {}) => ({
+  src: { host: '127.0.0.1', port: 993, security: 'ssl' },
+  dst: { host: '127.0.0.2', port: 993, security: 'ssl' },
+  accounts: [{ src_user: 'a', src_pass: 'b', dst_user: 'c', dst_pass: 'd' }],
+  options,
+});
+
+test('the date window is optional and accepts real calendar days', async () => {
+  const none = await validateJobInput(body(), config, lookup);
+  assert.deepEqual([none.options.since, none.options.until], [null, null]);
+  const some = await validateJobInput(body({ since: '2024-02-29', until: '2024-12-31' }), config, lookup);
+  assert.deepEqual([some.options.since, some.options.until], ['2024-02-29', '2024-12-31']);
+});
+
+test('impossible or malformed dates and inverted windows are refused', async () => {
+  for (const options of [{ since: '2024-02-31' }, { until: '2023-02-29' }, { since: '2024-1-5' }, { since: 'ontem' }]) {
+    await assert.rejects(validateJobInput(body(options), config, lookup), { status: 422 });
+  }
+  await assert.rejects(validateJobInput(body({ since: '2024-06-01', until: '2024-01-01' }), config, lookup), { status: 422 });
+});
+
+test('the folder exclusion list can hold a whole folder picker selection', async () => {
+  const names = Array.from({ length: 300 }, (_, i) => `Pasta ${i}`).join('\n');
+  const result = await validateJobInput(body({ exclude: names }), config, lookup);
+  assert.equal(result.options.exclude.length, 300);
+});

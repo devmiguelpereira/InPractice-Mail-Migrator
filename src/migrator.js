@@ -52,6 +52,11 @@ class Migration {
     this.dst = null;
     this.acc = null;
     this.folderFailed = 0; // server-refused messages of the folder being synced
+    const DAY_MS = 24 * 3600 * 1000;
+    this.dateWindow = {
+      since: this.opts.since ? Date.parse(`${this.opts.since}T00:00:00Z`) : null,
+      until: this.opts.until ? Date.parse(`${this.opts.until}T00:00:00Z`) + DAY_MS : null, // end of that day, exclusive
+    };
   }
 
   throwIfStopped() {
@@ -141,13 +146,28 @@ class Migration {
     }
   }
 
+  /** Arrival date (or, failing that, the Date header) against the optional since/until days (UTC, inclusive). */
+  withinDateWindow(msg) {
+    const { since, until } = this.dateWindow;
+    if (since === null && until === null) return true;
+    const when = msg.internalDate || (msg.envelope && msg.envelope.date);
+    const time = when ? new Date(when).getTime() : Number.NaN;
+    if (Number.isNaN(time)) return true; // an unknown date is never a reason to leave a message behind
+    return (since === null || time >= since) && (until === null || time < until);
+  }
+
   async listSource(path) {
     const lock = await this.src.getMailboxLock(path, { readOnly: true });
     try {
       const messages = [];
       if (this.src.mailbox.exists > 0) {
-        for await (const msg of this.src.fetch('1:*', { uid: true, envelope: true, size: true })) {
-          messages.push({ uid: msg.uid, key: messageKey(msg.envelope), size: msg.size || 0 });
+        let seen = 0;
+        for await (const msg of this.src.fetch('1:*', { uid: true, envelope: true, size: true, internalDate: true })) {
+          seen += 1;
+          if (this.withinDateWindow(msg)) messages.push({ uid: msg.uid, key: messageKey(msg.envelope), size: msg.size || 0 });
+        }
+        if (this.dateWindow.since !== null || this.dateWindow.until !== null) {
+          this.rep.log(`${path}: filtro de datas aplicado (${messages.length} de ${seen} mensagens)`);
         }
       }
       return messages;

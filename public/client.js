@@ -154,6 +154,37 @@ $('#csvFile').onchange = async (event) => {
   showCsvMessage(imported + summariseCsvErrors(errors), errors.length > 0);
 };
 
+// ---------------------------------------------------------------- folder picker
+// Folders read by "Testar ligação" on the source. Unchecked ones become exclusions when the job is created,
+// but only while the source host is still the one the list was read from.
+const picker = { host: '', names: [], unchecked: new Set() };
+
+function renderFolderPicker(names, host) {
+  if (host !== picker.host) picker.unchecked = new Set(); // a different server: start from "everything"
+  picker.host = host;
+  picker.names = names;
+  const toggle = (name) => (event) => {
+    if (event.target.checked) picker.unchecked.delete(name); else picker.unchecked.add(name);
+  };
+  $('#folderList').replaceChildren(...names.map((name) => el('label', {},
+    el('input', { type: 'checkbox', checked: !picker.unchecked.has(name), onchange: toggle(name) }), name)));
+  $('#folderPicker').hidden = names.length === 0;
+}
+
+function setAllFolders(checked) {
+  picker.unchecked = checked ? new Set() : new Set(picker.names);
+  renderFolderPicker(picker.names, picker.host);
+}
+
+/** Manual exclusion patterns plus the folders unchecked in the picker. */
+function excludeList() {
+  const unchecked = picker.host === endpoint('src').host ? [...picker.unchecked] : [];
+  return [$('#exclude').value, ...unchecked].filter(Boolean).join('\n');
+}
+
+$('#foldersAll').onclick = () => setAllFolders(true);
+$('#foldersNone').onclick = () => setAllFolders(false);
+
 // ---------------------------------------------------------------- connection test
 const TEST_RETRIES = 3;
 const TEST_RETRY_DELAY_MS = 1000;
@@ -188,8 +219,9 @@ async function testEndpoint(side, button) {
   button.disabled = true;
   setResult('A testar…', 'mute');
   try {
-    const { folders } = await callTest(target, user, pass, insecure);
-    setResult(`Ligação OK · ${folders} pastas`, 'ok');
+    const result = await callTest(target, user, pass, insecure);
+    setResult(`Ligação OK · ${result.folders} pastas`, 'ok');
+    if (side === 'src') renderFolderPicker(result.names || [], target.host);
   } catch (err) {
     setResult(err.message, 'err');
   } finally {
@@ -304,7 +336,9 @@ $('#form').onsubmit = async (event) => {
         verifyCert: $('#verify').checked,
         dryRun: $('#dry').checked,
         maxSizeMb: Number($('#maxsize').value),
-        exclude: $('#exclude').value,
+        exclude: excludeList(),
+        since: $('#since').value,
+        until: $('#until').value,
       },
     });
     document.querySelectorAll('#accounts input').forEach((input) => { input.value = ''; });

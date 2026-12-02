@@ -7,7 +7,8 @@ const { HttpError } = require('./errors');
 const HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 const SECURITY_MODES = ['ssl', 'starttls', 'none'];
 const MAX_FIELD = 512;
-const MAX_EXCLUDES = 50;
+const MAX_EXCLUDES = 500;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_SIZE_MB = 500;
 
 const blocked = new net.BlockList();
@@ -67,14 +68,28 @@ function validateAccounts(rows, config) {
   });
 }
 
+/** Optional calendar day as YYYY-MM-DD; rejects impossible dates such as 2024-02-31. */
+function parseDay(value, label) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const valid = DAY_RE.test(text) && new Date(`${text}T00:00:00Z`).toISOString().slice(0, 10) === text;
+  if (!valid) throw new HttpError(422, `${label}: data inválida (use AAAA-MM-DD)`);
+  return text;
+}
+
 function validateOptions(input) {
   const raw = input && typeof input === 'object' ? input : {};
+  const since = parseDay(raw.since, 'Data inicial');
+  const until = parseDay(raw.until, 'Data final');
+  if (since && until && since > until) throw new HttpError(422, 'A data inicial é posterior à data final');
   const exclude = String(raw.exclude || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && s.length <= 200);
   const maxSize = Number.parseInt(raw.maxSizeMb, 10);
   return {
     verifyCert: raw.verifyCert !== false,
     dryRun: raw.dryRun === true,
     keepCredentials: raw.keepCredentials === true,
+    since,
+    until,
     exclude: exclude.slice(0, MAX_EXCLUDES),
     maxSizeMb: Number.isFinite(maxSize) ? Math.max(0, Math.min(MAX_SIZE_MB, maxSize)) : 0,
   };
