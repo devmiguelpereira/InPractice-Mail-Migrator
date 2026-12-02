@@ -16,6 +16,7 @@ class JobManager {
     this.clientFactory = clientFactory;
     this.appLog = appLog;
     this.live = new Map();
+    this.isProtected = () => false; // set by the scheduler: jobs with a pending schedule must keep their credentials
   }
 
   isLive(id) {
@@ -101,7 +102,7 @@ class JobManager {
   }
 
   sweepCredentials() {
-    const scrubbed = this.store.scrubExpired((id) => this.isLive(id));
+    const scrubbed = this.store.scrubExpired((id) => this.isLive(id), (id) => this.isProtected(id));
     if (scrubbed.length > 0) this.appLog.info('credentials.swept', { count: scrubbed.length });
     return scrubbed;
   }

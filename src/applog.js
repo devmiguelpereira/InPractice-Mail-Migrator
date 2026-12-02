@@ -83,6 +83,33 @@ function sanitizeValue(value, depth = 0, key = '') {
   return String(value);
 }
 
+const TAIL_MAX_BYTES = 2 * MB;
+const COUNT_CACHE_MS = 30 * 1000;
+const COUNT_SCAN_LIMIT = 5000;
+
+function readTail(file, maxBytes) {
+  try {
+    const size = fs.statSync(file).size;
+    const length = Math.min(size, maxBytes);
+    const fd = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    fs.closeSync(fd);
+    return { text: buffer.toString('utf8'), partial: size > length };
+  } catch {
+    return { text: '', partial: false };
+  }
+}
+
+function parseLine(line) {
+  if (!line) return null;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 const fileSize = (file) => {
   try {
     return fs.statSync(file).size;
@@ -173,6 +200,52 @@ class AppLog {
     });
   }
 
+  /** Live reconfiguration from the Settings page. */
+  configure({ level, retentionDays, maxBytesPerDay }) {
+    if (level && LEVELS[level]) this.threshold = LEVELS[level];
+    if (maxBytesPerDay) this.maxBytes = maxBytesPerDay;
+    if (retentionDays) {
+      this.retentionMs = retentionDays * DAY_MS;
+      this.prune();
+    }
+  }
+
+  /**
+   * Most recent entries matching the filters, oldest first. Reads only the tail of the newest files
+   * (at most `maxBytes`), so it stays cheap enough for the live log page to poll.
+   */
+  tail({ limit = 200, minLevel = 'debug', q = '', after = '', maxBytes = TAIL_MAX_BYTES } = {}) {
+    const min = LEVELS[minLevel] || 0;
+    const needle = String(q).toLowerCase();
+    const found = [];
+    let budget = maxBytes;
+    for (const file of this.logFiles()) {
+      if (budget <= 0 || found.length >= limit) break;
+      if (after && file.day < after.slice(0, 10)) break; // nothing in older files can be newer than `after`
+      const { text, partial } = readTail(path.join(this.dir, file.name), budget);
+      budget -= text.length;
+      const lines = text.split('\n');
+      if (partial) lines.shift(); // the first line of a cut tail is incomplete
+      for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
+        const record = parseLine(lines[i]);
+        const wanted = record && LEVELS[record.level] >= min && (!after || record.ts > after)
+          && (!needle || lines[i].toLowerCase().includes(needle));
+        if (wanted) found.push(record);
+      }
+    }
+    return found.reverse();
+  }
+
+  /** Warnings and errors in the last `sinceMs`, cached briefly because the dashboard polls it. */
+  levelCounts(sinceMs = DAY_MS) {
+    const now = this.now();
+    if (this.counts && this.counts.sinceMs === sinceMs && now - this.counts.at < COUNT_CACHE_MS) return this.counts.value;
+    const entries = this.tail({ limit: COUNT_SCAN_LIMIT, minLevel: 'warn', after: new Date(now - sinceMs).toISOString() });
+    const value = { warn: entries.filter((e) => e.level === 'warn').length, error: entries.filter((e) => e.level === 'error').length };
+    this.counts = { at: now, sinceMs, value };
+    return value;
+  }
+
   /** Newest log lines of the last `days` days, oldest first, capped at `maxBytes` (cut at a line boundary). */
   readRecent({ days = 7, maxBytes = 15 * MB } = {}) {
     const since = new Date(this.now() - days * DAY_MS).toISOString().slice(0, 10);
@@ -199,7 +272,14 @@ class AppLog {
 
 /** Drop-in used by tests and when logging is not wired: same interface, writes nothing. */
 const NOOP_LOG = {
-  debug() {}, info() {}, warn() {}, error() {}, readRecent: () => '',
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+  configure() {},
+  readRecent: () => '',
+  tail: () => [],
+  levelCounts: () => ({ warn: 0, error: 0 }),
 };
 
 module.exports = {

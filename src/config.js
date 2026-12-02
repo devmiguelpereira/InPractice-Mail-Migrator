@@ -25,7 +25,9 @@ function normalizeBasePath(value) {
 
 function loadConfig(env = process.env) {
   const dataDir = path.resolve(env.DATA_DIR || path.join(__dirname, '..', 'data'));
-  return Object.freeze({
+  const sessionTtlHours = Math.max(1, Number(env.SESSION_TTL_HOURS) || 8);
+  // Not frozen: the Settings page changes a few values (concurrency, retention, log level) at runtime.
+  return {
     port: Number(env.PORT) || 3000,
     host: env.HOST || '127.0.0.1',
     dataDir,
@@ -42,8 +44,9 @@ function loadConfig(env = process.env) {
     logLevel: ['debug', 'info', 'warn', 'error'].includes(env.LOG_LEVEL) ? env.LOG_LEVEL : 'info',
     logRetentionDays: Math.max(1, Number(env.LOG_RETENTION_DAYS) || 14),
     logMaxMbPerDay: Math.max(1, Number(env.LOG_MAX_MB_PER_DAY) || 20),
-    sessionTtlMs: 8 * 3600 * 1000,
-  });
+    sessionTtlHours,
+    sessionTtlMs: sessionTtlHours * 3600 * 1000,
+  };
 }
 
 module.exports = { loadConfig };

@@ -9,6 +9,8 @@ const { JobManager } = require('./src/runner');
 const { createServer } = require('./src/server');
 const { AppLog } = require('./src/applog');
 const { startMetrics } = require('./src/metrics');
+const { Settings } = require('./src/settings');
+const { Scheduler } = require('./src/scheduler');
 
 const config = loadConfig();
 if (!config.passwordHash) {
@@ -17,6 +19,15 @@ if (!config.passwordHash) {
 }
 
 const MB = 1024 * 1024;
+const SCHEDULER_TICK_MS = 30 * 1000;
+// Overrides saved from the Settings page are applied before anything reads the config.
+const settings = new Settings({
+  file: path.join(config.dataDir, 'settings.json'),
+  config,
+  onChange: (keys, current) => {
+    appLog.configure({ level: current.logLevel, retentionDays: current.logRetentionDays, maxBytesPerDay: current.logMaxMbPerDay * MB });
+  },
+});
 const appLog = new AppLog({
   dir: path.join(config.dataDir, 'logs'),
   level: config.logLevel,
@@ -26,7 +37,9 @@ const appLog = new AppLog({
 
 const store = new JobStore(config);
 const manager = new JobManager({ store, config, appLog });
-const server = createServer({ config, store, manager, appLog });
+const scheduler = new Scheduler({ file: path.join(config.dataDir, 'schedules.json'), store, manager, appLog });
+manager.isProtected = (id) => scheduler.protects(id);
+const server = createServer({ config, store, manager, appLog, scheduler, settings });
 const metrics = startMetrics({ appLog, manager });
 
 appLog.info('app.start', {
@@ -52,6 +65,8 @@ manager.resumeInterrupted();
 // Jobs that were updated moments ago may still be alive in another instance; look again once they are stale.
 setTimeout(() => manager.resumeInterrupted(), (config.staleSeconds + 5) * 1000).unref();
 setInterval(() => manager.sweepCredentials(), HOUR_MS).unref();
+scheduler.tick(); // anything that fell due while the process was down runs now
+setInterval(() => scheduler.tick(), SCHEDULER_TICK_MS).unref();
 
 server.listen(config.port, config.host, () => {
   process.stderr.write(`mailmigrate: a escutar em ${config.host}:${config.port}${config.basePath || ''}\n`);

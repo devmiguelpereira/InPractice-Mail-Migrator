@@ -12,6 +12,8 @@ const { JobManager } = require('../src/runner');
 const { createServer } = require('../src/server');
 const { isPrivateAddress } = require('../src/validate');
 const { AppLog } = require('../src/applog');
+const { Settings } = require('../src/settings');
+const { Scheduler } = require('../src/scheduler');
 const { FakeServer, factoryFor } = require('./helpers/fake-imap');
 
 const PASSWORD = 'correct horse';
@@ -30,10 +32,13 @@ async function startApp({ allowPrivate = true, trustProxy = false } = {}) {
   const clientFactory = factoryFor({ '127.0.0.1': src, '127.0.0.2': dst });
   const appLog = new AppLog({ dir: path.join(dataDir, 'logs') });
   const manager = new JobManager({ store, config, clientFactory, appLog });
-  const server = createServer({ config, store, manager, appLog });
+  const settings = new Settings({ file: path.join(dataDir, 'settings.json'), config, onChange: (k, c) => appLog.configure({ level: c.logLevel }) });
+  const scheduler = new Scheduler({ file: path.join(dataDir, 'schedules.json'), store, manager, appLog });
+  manager.isProtected = (id) => scheduler.protects(id);
+  const server = createServer({ config, store, manager, appLog, scheduler, settings });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base_ = `http://127.0.0.1:${server.address().port}`;
-  return { base: base_, server, manager, src, dst, appLog, close: () => new Promise((r) => server.close(r)) };
+  return { base: base_, server, manager, src, dst, appLog, scheduler, settings, store, config, close: () => new Promise((r) => server.close(r)) };
 }
 
 async function call(app, method, url, { body, cookie, csrf } = {}) {
@@ -260,5 +265,120 @@ test('browser errors are logged for a session and rate limited', async () => {
   const errors = app.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'client.error');
   assert.equal(errors.length, 20);
   assert.equal(errors[0].message, 'TypeError 0');
+  await app.close();
+});
+
+const future = (hours) => new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+test('the overview summarises jobs, capacity and recent activity, and needs a session', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'GET', '/api/overview')).res.status, 401);
+  const session = await login(app);
+  const { json } = await call(app, 'POST', '/api/jobs', { ...session, body: jobBody() });
+  await app.manager.live.get(json.id)?.promise;
+  const { res, json: body } = await call(app, 'GET', '/api/overview', session);
+  assert.equal(res.status, 200);
+  const o = body.overview;
+  assert.deepEqual([o.counts.total, o.counts.done, o.totals.copied, o.successRate], [1, 1, 1, 100]);
+  assert.equal(o.recent[0].id, json.id);
+  assert.deepEqual([o.capacity.max, o.daily.length], [2, 14]);
+  assert.ok(o.process.uptimeS >= 0 && o.alerts.error >= 0);
+  await app.close();
+});
+
+test('a job created with a schedule waits for its time, keeps its credentials and is managed from the schedules API', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'GET', '/api/schedules')).res.status, 401);
+  const session = await login(app);
+  const created = await call(app, 'POST', '/api/jobs', { ...session, body: { ...jobBody(), schedule: { runAt: future(2), repeatHours: 24 } } });
+  assert.equal(created.res.status, 200);
+  const { id, scheduleId } = created.json;
+  assert.ok(scheduleId);
+  assert.equal(app.store.hasCredentials(id), true); // keepCredentials is forced for scheduled jobs
+  assert.equal(app.manager.isLive(id), false);
+  const listed = (await call(app, 'GET', '/api/schedules', session)).json.schedules;
+  assert.deepEqual([listed[0].state, listed[0].jobState, listed[0].repeatHours], ['waiting', 'scheduled', 24]);
+  assert.equal((await call(app, 'GET', '/api/jobs', session)).json.jobs[0].state, 'scheduled');
+
+  const paused = await call(app, 'PATCH', `/api/schedules/${scheduleId}`, { ...session, body: { enabled: false } });
+  assert.equal(paused.json.schedule.state, 'paused');
+  const ran = await call(app, 'POST', `/api/schedules/${scheduleId}/run`, { ...session, body: {} });
+  assert.equal(ran.res.status, 200);
+  await app.manager.live.get(id)?.promise;
+  assert.equal(app.store.status(id, false).state, 'done');
+
+  assert.equal((await call(app, 'DELETE', `/api/jobs/${id}`, { ...session, body: {} })).res.status, 200);
+  assert.equal((await call(app, 'GET', '/api/schedules', session)).json.schedules.length, 0); // removed with its job
+  await app.close();
+});
+
+test('a schedule whose time has already come starts the job at once; an invalid one leaves nothing behind', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const now = await call(app, 'POST', '/api/jobs', { ...session, body: { ...jobBody(), schedule: { runAt: new Date(Date.now() - 1000).toISOString() } } });
+  assert.equal(now.res.status, 200);
+  await app.manager.live.get(now.json.id)?.promise;
+  assert.equal(app.store.status(now.json.id, false).state, 'done');
+  assert.equal(app.scheduler.list()[0].state, 'finished');
+
+  const bad = await call(app, 'POST', '/api/jobs', { ...session, body: { ...jobBody(), schedule: { runAt: 'amanhã' } } });
+  assert.equal(bad.res.status, 422);
+  assert.equal(app.store.list(() => false).length, 1); // only the first job exists
+  await app.close();
+});
+
+test('the server log API filters by level and text, clamps the limit and needs a session', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'GET', '/api/logs')).res.status, 401);
+  await call(app, 'POST', '/api/login', { body: { password: 'wrong' } });
+  const session = await login(app);
+  const warn = (await call(app, 'GET', '/api/logs?level=warn', session)).json.entries;
+  assert.ok(warn.length > 0 && warn.every((e) => e.level === 'warn' || e.level === 'error'));
+  assert.ok(warn.some((e) => e.event === 'auth.failed'));
+  const text = (await call(app, 'GET', '/api/logs?q=auth.login', session)).json.entries;
+  assert.ok(text.length > 0 && text.every((e) => e.event === 'auth.login'));
+  assert.ok((await call(app, 'GET', '/api/logs?limit=1', session)).json.entries.length <= 1);
+  assert.equal((await call(app, 'GET', '/api/logs?level=loud', session)).res.status, 422);
+  await app.close();
+});
+
+test('settings can be read and changed at runtime, are validated and need the CSRF token', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'GET', '/api/settings')).res.status, 401);
+  const session = await login(app);
+  const before = (await call(app, 'GET', '/api/settings', session)).json;
+  assert.equal(before.values.maxConcurrentJobs, 2);
+  assert.ok(before.rules.maxConcurrentJobs.max >= 2);
+
+  assert.equal((await call(app, 'PUT', '/api/settings', { cookie: session.cookie, body: { maxConcurrentJobs: 3 } })).res.status, 403);
+  const saved = await call(app, 'PUT', '/api/settings', { ...session, body: { maxConcurrentJobs: 3, logLevel: 'warn' } });
+  assert.equal(saved.res.status, 200);
+  assert.deepEqual(saved.json.changed.sort(), ['logLevel', 'maxConcurrentJobs']);
+  assert.equal(app.config.maxConcurrentJobs, 3); // the running manager reads the same object
+  assert.equal(app.appLog.threshold, 30); // warn
+  assert.equal((await call(app, 'PUT', '/api/settings', { ...session, body: { maxConcurrentJobs: 99 } })).res.status, 422);
+  await app.close();
+});
+
+test('/health answers without a session and reveals nothing beyond liveness', async () => {
+  const app = await startApp();
+  const res = await fetch(`${app.base}/health`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body).sort(), ['ok', 'uptimeS']);
+  await app.close();
+});
+
+test('the job list can be limited to active jobs and the job detail carries verification and failures', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const { json } = await call(app, 'POST', '/api/jobs', { ...session, body: jobBody() });
+  await app.manager.live.get(json.id)?.promise;
+  assert.deepEqual((await call(app, 'GET', '/api/jobs?active=1', session)).json.jobs, []);
+  assert.equal((await call(app, 'GET', '/api/jobs', session)).json.jobs.length, 1);
+  const detail = (await call(app, 'GET', `/api/jobs/${json.id}?detail=1`, session)).json;
+  assert.ok(Array.isArray(detail.verification) && detail.verification.length >= 1);
+  assert.deepEqual(detail.failures, []);
+  assert.equal((await call(app, 'GET', `/api/jobs/${json.id}`, session)).json.verification, undefined);
   await app.close();
 });

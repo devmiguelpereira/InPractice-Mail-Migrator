@@ -103,12 +103,17 @@ class Reporter {
 }
 
 class JobStore {
-  constructor({ dataDir, secret, staleSeconds, credentialsTtlHours }) {
+  constructor(config) {
+    const { dataDir, secret, staleSeconds } = config;
+    this.config = config; // read live: the Settings page can change the retention period
     this.jobsDir = path.join(dataDir, 'jobs');
     this.secret = secret;
     this.staleMs = (staleSeconds || 90) * 1000;
-    this.credentialsTtlMs = (credentialsTtlHours || 24) * 3600 * 1000;
     fs.mkdirSync(this.jobsDir, { recursive: true, mode: 0o700 });
+  }
+
+  get credentialsTtlMs() {
+    return (this.config.credentialsTtlHours || 24) * 3600 * 1000;
   }
 
   dir(id) {
@@ -120,12 +125,13 @@ class JobStore {
     return fs.existsSync(path.join(this.dir(id), 'job.json'));
   }
 
-  create({ src, dst, options, accounts }) {
+  /** `scheduled` marks a job that waits for the scheduler: it is "scheduled", not "stalled", until it first runs. */
+  create({ src, dst, options, accounts }, { scheduled = false } = {}) {
     const id = crypto.randomBytes(8).toString('hex');
     const dir = this.dir(id);
     fs.mkdirSync(dir, { mode: 0o700 });
     const job = {
-      created: Date.now(), src, dst, options,
+      created: Date.now(), src, dst, options, ...(scheduled ? { scheduled: true } : {}),
       accounts: accounts.map((a) => ({ src_user: a.src_user, dst_user: a.dst_user })),
       secrets: encryptJson(accounts.map((a) => ({ src_pass: a.src_pass, dst_pass: a.dst_pass })), this.secret),
     };
@@ -163,7 +169,9 @@ class JobStore {
     let status = readJson(path.join(dir, 'status.json'));
     if (!status) {
       const fresh = Date.now() - (job.created || 0) < 30000;
-      status = { state: fresh ? 'queued' : 'stalled', totals: emptyTotals(), accounts: [], accountTotal: (job.accounts || []).length };
+      let state = fresh ? 'queued' : 'stalled';
+      if (job.scheduled) state = 'scheduled';
+      status = { state, totals: emptyTotals(), accounts: [], accountTotal: (job.accounts || []).length };
     } else if (status.state === 'running' && !isLive) {
       status = { ...status, state: 'stalled' };
     }
@@ -196,10 +204,10 @@ class JobStore {
   }
 
   /** Wipes stored passwords of idle jobs older than the retention period; returns the affected ids. */
-  scrubExpired(isLive) {
+  scrubExpired(isLive, isProtected = () => false) {
     const now = Date.now();
     const expired = fs.readdirSync(this.jobsDir)
-      .filter((id) => ID_RE.test(id) && !isLive(id))
+      .filter((id) => ID_RE.test(id) && !isLive(id) && !isProtected(id)) // a job with a pending schedule keeps its credentials
       .filter((id) => {
         const job = readJson(path.join(this.dir(id), 'job.json'));
         if (!job || !job.secrets) return false;

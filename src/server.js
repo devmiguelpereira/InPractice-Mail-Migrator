@@ -11,6 +11,7 @@ const { defaultClientFactory } = require('./migrator');
 const { HttpError } = require('./errors');
 const { NOOP_LOG, maskIp } = require('./applog');
 const { buildDiagnostics, DEFAULT_DAYS } = require('./diagnostics');
+const { createOpsRoutes } = require('./api-ops');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const STATIC = {
@@ -33,6 +34,11 @@ const CLIENT_LOG_MAX = 20; // browser error reports accepted per session per win
 const CLIENT_LOG_WINDOW_MS = 10 * 60 * 1000;
 const MAX_DIAGNOSTIC_DAYS = 30;
 const JOB_ID_IN_PATH = /[a-f0-9]{16}/g;
+const ACTIVE_STATES = ['running', 'queued'];
+const MAX_DETAIL_FOLDERS = 300;
+const MAX_DETAIL_FAILURES = 100;
+// Polled by the pages every few seconds: logged only when slow or failing.
+const ROUTINE_ROUTES = ['/api/jobs', '/api/session', '/api/overview', '/api/schedules', '/api/logs', '/health'];
 const JOB_PATH = /^\/api\/jobs\/([a-f0-9]{16})(?:\/(stop|resume|report|detail|log))?$/;
 
 const SECURITY_HEADERS = {
@@ -88,7 +94,8 @@ function parseCookies(header) {
   return Object.fromEntries(String(header || '').split(';').map((p) => p.trim().split(/=(.*)/s)).filter((p) => p[0]));
 }
 
-function createServer({ config, store, manager, appLog = NOOP_LOG }) {
+function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = null, settings = null }) {
+  const ops = createOpsRoutes({ config, store, manager, scheduler, settings, appLog, io: { sendJson, readJsonBody } });
   const sessions = new Map();
   const loginFails = new Map();
 
@@ -156,16 +163,36 @@ function createServer({ config, store, manager, appLog = NOOP_LOG }) {
     if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida');
   }
 
+  /** A job created with `schedule` waits for the scheduler; it keeps its credentials until it has run. */
+  function scheduleJob(id, schedule) {
+    try {
+      const created = scheduler.create({ jobId: id, ...schedule });
+      scheduler.tick(); // a start time that is already due begins immediately
+      return created;
+    } catch (err) {
+      store.delete(id);
+      throw err;
+    }
+  }
+
   async function createJob(req, res) {
-    const input = await validateJobInput(await readJsonBody(req), config);
-    const id = store.create(input);
+    const body = await readJsonBody(req);
+    const input = await validateJobInput(body, config);
+    const raw = body.schedule && typeof body.schedule === 'object' ? body.schedule : null;
+    if (raw && !scheduler) throw new HttpError(422, 'Agendamento indisponível');
+    if (raw) input.options.keepCredentials = true; // the passwords are needed again when the schedule fires
+    const id = store.create(input, { scheduled: Boolean(raw) });
+    if (raw) {
+      const created = scheduleJob(id, { runAt: raw.runAt, repeatHours: raw.repeatHours ?? null, until: raw.until || null });
+      return sendJson(res, 200, { ok: true, id, scheduleId: created.id });
+    }
     try {
       manager.start(id);
     } catch (err) {
       store.delete(id);
       throw err;
     }
-    sendJson(res, 200, { ok: true, id });
+    return sendJson(res, 200, { ok: true, id });
   }
 
   let activeTests = 0;
@@ -226,10 +253,16 @@ function createServer({ config, store, manager, appLog = NOOP_LOG }) {
         return sendDownload(res, 'text/csv; charset=utf-8', `detalhe-${id}.csv`, buildDetailReport(detail));
       }
       if (action === 'log') return sendDownload(res, 'text/plain; charset=utf-8', `log-${id}.txt`, readTextOrEmpty(store.logPath(id)));
-      return sendJson(res, 200, { ok: true, status, log: store.tailLog(id) });
+      const payload = { ok: true, status, log: store.tailLog(id) };
+      if (new URL(req.url, 'http://localhost').searchParams.get('detail') === '1') {
+        payload.verification = store.readVerification(id).slice(-MAX_DETAIL_FOLDERS);
+        payload.failures = store.readFailures(id).slice(0, MAX_DETAIL_FAILURES);
+      }
+      return sendJson(res, 200, payload);
     }
     if (req.method === 'DELETE') {
       if (manager.isLive(id)) throw new HttpError(409, 'Pare o job antes de apagar');
+      if (scheduler) scheduler.removeForJob(id);
       store.delete(id);
     } else if (action === 'stop') {
       manager.stop(id);
@@ -260,8 +293,11 @@ function createServer({ config, store, manager, appLog = NOOP_LOG }) {
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/jobs' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, jobs: store.list((id) => manager.isLive(id)) });
+      const jobs = store.list((id) => manager.isLive(id));
+      const activeOnly = new URL(req.url, 'http://localhost').searchParams.get('active') === '1';
+      return sendJson(res, 200, { ok: true, jobs: activeOnly ? jobs.filter((j) => ACTIVE_STATES.includes(j.state)) : jobs });
     }
+    if (await ops.handle(req, res, pathname)) return null;
     if (pathname === '/api/jobs' && req.method === 'POST') return createJob(req, res);
     if (pathname === '/api/test-connection' && req.method === 'POST') return testConnectionRoute(req, res);
     if (pathname === '/api/diagnostics' && req.method === 'GET') return diagnosticsRoute(req, res);
@@ -288,6 +324,11 @@ function createServer({ config, store, manager, appLog = NOOP_LOG }) {
       }
       if (rawPath.startsWith(`${config.basePath}/`)) pathname = rawPath.slice(config.basePath.length);
     }
+    if (req.method === 'GET' && pathname === '/health') {
+      // Unauthenticated on purpose: a cPanel cron can curl it to keep the app awake. It also runs the scheduler tick.
+      if (scheduler) scheduler.tick();
+      return sendJson(res, 200, { ok: true, uptimeS: Math.round(process.uptime()) });
+    }
     if (req.method === 'GET' && STATIC[pathname]) return sendStatic(res, STATIC[pathname]);
     if (pathname.startsWith('/api/')) return api(req, res, pathname);
     throw new HttpError(404, 'Não encontrado');
@@ -304,7 +345,7 @@ function createServer({ config, store, manager, appLog = NOOP_LOG }) {
   function logRequest(req, res, ms) {
     const route = routeOf(req);
     const routine = req.method === 'GET' && res.statusCode < 400 && ms < SLOW_REQUEST_MS
-      && (STATIC[route] || route === '/api/jobs' || route === '/api/session');
+      && (STATIC[route] || ROUTINE_ROUTES.includes(route));
     if (routine) return;
     let level = 'info';
     if (res.statusCode >= 500) level = 'error';
