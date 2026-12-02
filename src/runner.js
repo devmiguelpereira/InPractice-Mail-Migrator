@@ -27,7 +27,8 @@ class JobManager {
   start(id, { trigger = 'user' } = {}) {
     if (this.live.has(id)) throw new HttpError(409, 'Este job já está em execução');
     if (this.live.size >= this.config.maxConcurrentJobs) {
-      this.appLog.warn('job.rejected', { jobId: id, reason: 'concurrency_limit', live: this.live.size });
+      // the scheduler retries every tick: only a person's own attempt is worth a log line
+      if (trigger !== 'schedule') this.appLog.warn('job.rejected', { jobId: id, reason: 'concurrency_limit', live: this.live.size });
       throw new HttpError(429, 'Limite de migrações simultâneas atingido; aguarde uma terminar');
     }
     const job = this.store.loadJob(id);
@@ -38,7 +39,10 @@ class JobManager {
     const reporter = this.store.reporter(id, job);
     const controller = new AbortController();
     const entry = { controller, promise: null, userStopped: false };
-    entry.promise = this.execute(id, job, reporter, controller.signal, entry).finally(() => this.live.delete(id));
+    // a failure while recording the outcome (full disk, permissions) must not become an unhandled rejection that kills every live job
+    entry.promise = this.execute(id, job, reporter, controller.signal, entry)
+      .catch((err) => this.appLog.error('job.execute_failed', { jobId: id, err }))
+      .finally(() => this.live.delete(id));
     this.live.set(id, entry);
     return entry.promise;
   }

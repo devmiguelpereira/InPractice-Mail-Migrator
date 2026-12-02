@@ -139,6 +139,29 @@ diária, ficheiros `0600`). Serve para perceber, com dados, o que melhorar em pr
 - **Quando descarregar:** depois das primeiras migrações a sério, depois de qualquer queda ou comportamento
   estranho, e uma vez por semana enquanto a aplicação for nova.
 
+## Lista de verificação para produção
+Antes de entregar a aplicação a utilizadores reais, confirme:
+
+- [ ] **HTTPS** ativo no domínio (AutoSSL do cPanel). A aplicação envia HSTS nas respostas HTTPS.
+- [ ] `APP_PASSWORD_HASH` definido (sem ele a aplicação não arranca) com uma palavra-passe longa.
+- [ ] `APP_SECRET` definido com um texto aleatório longo. Sem ele a chave de cifra fica em `DATA_DIR/.secret`, ao lado
+      dos dados: quem copiar a pasta consegue decifrar as credenciais guardadas. A aplicação avisa no arranque.
+- [ ] `TRUST_PROXY=1`. Sem isto todos os pedidos parecem vir do mesmo IP (um atacante bloqueia todos os utilizadores)
+      e o cookie não leva `Secure`. A aplicação avisa no arranque.
+- [ ] `DATA_DIR` **fora** do `public_html` e com cópias de segurança (jobs, `settings.json`, `schedules.json`).
+- [ ] Node.js Selector com **uma só instância** (sessões, bloqueios de login e jobs ativos vivem em memória).
+- [ ] Tarefa **Cron** a chamar `/health` a cada 5 minutos, se usar o Agendador (ver acima).
+- [ ] Uma **Simulação** e uma migração pequena de teste com contas reais, e um **Diagnóstico** descarregado e revisto.
+
+### Limitações conhecidas
+- Uma única palavra-passe de acesso, partilhada por todos os operadores (sem utilizadores nem papéis).
+- O IP dos servidores IMAP é resolvido e fixado quando o job é criado (proteção contra SSRF). Num agendamento que dure
+  semanas, se o fornecedor mudar o IP, as execuções falham com erro de ligação: crie o job de novo.
+- Uma repetição sem data limite termina ao fim de 90 dias (máximo 365), para as credenciais não ficarem guardadas
+  indefinidamente.
+- As sessões expiram ao fim de 24 h no máximo, mesmo com atividade contínua.
+- Os testes automáticos cobrem o servidor (cerca de 95 % das linhas); o código do navegador foi verificado à mão.
+
 ## Segurança
 - Login com palavra-passe (scrypt), sessão `HttpOnly` + `SameSite=Strict`, token CSRF, verificação de Origin,
   bloqueio de 15 min após 5 erros por IP, CSP estrita sem scripts inline.

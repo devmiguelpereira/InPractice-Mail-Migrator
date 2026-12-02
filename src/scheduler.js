@@ -13,6 +13,12 @@ const { NOOP_LOG } = require('./applog');
 const HOUR_MS = 3600 * 1000;
 const MAX_SCHEDULES = 100;
 const MAX_REPEAT_HOURS = 720;
+const MIN_TIME = Date.UTC(2020, 0, 1);
+const MAX_AHEAD_YEARS = 10;
+const MAX_AHEAD_MS = MAX_AHEAD_YEARS * 365 * 24 * HOUR_MS;
+const DAY_MS = 24 * HOUR_MS;
+const DEFAULT_REPEAT_SPAN_DAYS = 90; // a repeating schedule without a cut-off still ends, so stored passwords do not live forever
+const MAX_REPEAT_SPAN_DAYS = 365;
 
 function readItems(file) {
   try {
@@ -25,7 +31,9 @@ function readItems(file) {
 
 function parseTime(value, label) {
   const ms = Date.parse(String(value || ''));
-  if (Number.isNaN(ms)) throw new HttpError(422, `${label}: data e hora inválidas`);
+  if (Number.isNaN(ms) || ms < MIN_TIME || ms > Date.now() + MAX_AHEAD_MS) {
+    throw new HttpError(422, `${label}: data e hora inválidas (entre 2020 e ${MAX_AHEAD_YEARS} anos no futuro)`);
+  }
   return ms;
 }
 
@@ -46,6 +54,7 @@ class Scheduler {
     this.appLog = appLog;
     this.now = now;
     this.items = readItems(file);
+    this.deferred = new Set(); // schedules already reported as waiting for a free slot (in memory only)
   }
 
   save() {
@@ -62,21 +71,24 @@ class Scheduler {
 
   /** A job with an enabled, pending schedule must keep its credentials until it has run. */
   protects(jobId) {
-    return this.items.some((s) => s.jobId === jobId && s.enabled && s.nextRun !== null);
+    return this.items.some((s) => s.jobId === jobId && s.nextRun !== null); // paused schedules still need the credentials when resumed
   }
 
   create({ jobId, runAt, repeatHours = null, until = null }) {
     if (this.items.length >= MAX_SCHEDULES) throw new HttpError(422, `No máximo ${MAX_SCHEDULES} agendamentos`);
     if (!this.store.exists(jobId)) throw new HttpError(404, 'Job não encontrado');
     const start = parseTime(runAt, 'Início');
-    const end = until ? parseTime(until, 'Repetir até') : null;
+    const repeat = parseRepeat(repeatHours);
+    let end = until ? parseTime(until, 'Repetir até') : null;
     if (end !== null && end < start) throw new HttpError(422, '"Repetir até" é anterior ao início');
+    if (repeat && end === null) end = start + DEFAULT_REPEAT_SPAN_DAYS * DAY_MS;
+    if (repeat && end > start + MAX_REPEAT_SPAN_DAYS * DAY_MS) throw new HttpError(422, `Repetição: no máximo ${MAX_REPEAT_SPAN_DAYS} dias`);
     const item = {
       id: crypto.randomBytes(8).toString('hex'),
       jobId,
       runAt: start,
       nextRun: start,
-      repeatHours: parseRepeat(repeatHours),
+      repeatHours: repeat,
       until: end,
       enabled: true,
       runs: 0,
@@ -94,18 +106,22 @@ class Scheduler {
   update(id, patch) {
     const item = this.find(id);
     const body = patch && typeof patch === 'object' ? patch : {};
+    // validate on a copy, then assign: a rejected change must leave the live schedule untouched
+    const next = { runAt: item.runAt, nextRun: item.nextRun, repeatHours: item.repeatHours, until: item.until, enabled: item.enabled };
     if ('runAt' in body) {
-      item.runAt = parseTime(body.runAt, 'Início');
-      item.nextRun = item.runAt;
-      item.enabled = true;
+      next.runAt = parseTime(body.runAt, 'Início');
+      next.nextRun = next.runAt;
+      next.enabled = true;
     }
-    if ('repeatHours' in body) item.repeatHours = parseRepeat(body.repeatHours);
-    if ('until' in body) item.until = body.until ? parseTime(body.until, 'Repetir até') : null;
-    if (item.until !== null && item.until < item.runAt) throw new HttpError(422, '"Repetir até" é anterior ao início');
+    if ('repeatHours' in body) next.repeatHours = parseRepeat(body.repeatHours);
+    if ('until' in body) next.until = body.until ? parseTime(body.until, 'Repetir até') : null;
+    if (next.until !== null && next.until < next.runAt) throw new HttpError(422, '"Repetir até" é anterior ao início');
+    if (next.repeatHours && next.until === null) next.until = next.runAt + DEFAULT_REPEAT_SPAN_DAYS * DAY_MS;
     if ('enabled' in body) {
-      if (body.enabled && item.nextRun === null) throw new HttpError(422, 'Defina uma nova data de início para voltar a ativar');
-      item.enabled = Boolean(body.enabled);
+      if (body.enabled && next.nextRun === null) throw new HttpError(422, 'Defina uma nova data de início para voltar a ativar');
+      next.enabled = Boolean(body.enabled);
     }
+    Object.assign(item, next);
     this.save();
     return this.view(item);
   }
@@ -142,10 +158,12 @@ class Scheduler {
   launch(item, trigger) {
     try {
       this.manager.start(item.jobId, { trigger });
+      this.deferred.delete(item.id);
       return 'started';
     } catch (err) {
       if (err.status === 429) {
-        this.appLog.warn('schedule.deferred', { scheduleId: item.id, reason: 'concurrency_limit' });
+        if (!this.deferred.has(item.id)) this.appLog.warn('schedule.deferred', { scheduleId: item.id, reason: 'concurrency_limit' });
+        this.deferred.add(item.id); // one line per wait, not one per tick
         return 'busy';
       }
       item.enabled = false;
@@ -164,8 +182,8 @@ class Scheduler {
     let next = null;
     if (item.repeatHours) {
       const step = item.repeatHours * HOUR_MS;
-      next = item.nextRun + step;
-      while (next <= now) next += step;
+      // jump over the missed intervals arithmetically (a loop could spin for years on an absurd start time)
+      next = item.nextRun + (Math.floor(Math.max(0, now - item.nextRun) / step) + 1) * step;
       if (item.until !== null && next > item.until) next = null;
     }
     item.nextRun = next;
@@ -179,19 +197,21 @@ class Scheduler {
   tick() {
     const now = this.now();
     const started = [];
-    let dirty = false;
-    for (const item of this.items) {
-      const due = item.enabled && item.nextRun !== null && item.nextRun <= now;
-      if (!due || this.manager.isLive(item.jobId)) continue; // a job that is still running is retried on the next tick
-      const outcome = this.launch(item, 'schedule');
-      if (outcome === 'busy') continue;
-      dirty = true;
-      if (outcome === 'started') {
-        started.push(item.jobId);
-        this.advance(item, now);
+    try {
+      for (const item of this.items) {
+        const due = item.enabled && item.nextRun !== null && item.nextRun <= now;
+        if (!due || this.manager.isLive(item.jobId)) continue; // a job that is still running is retried on the next tick
+        const outcome = this.launch(item, 'schedule');
+        if (outcome === 'busy') continue;
+        if (outcome === 'started') {
+          started.push(item.jobId);
+          this.advance(item, now);
+        }
+        this.save(); // persist at once: a later failure must not make this run fire again
       }
+    } catch (err) {
+      this.appLog.error('schedule.tick_failed', { err }); // a timer callback must never take the process down
     }
-    if (dirty) this.save();
     return started;
   }
 

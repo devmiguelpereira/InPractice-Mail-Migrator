@@ -71,6 +71,23 @@ class Reporter {
     this.flush(true);
   }
 
+  /** Sizes of the detail files, so a retried folder can drop what its failed attempt appended. */
+  mark() {
+    const size = (file) => {
+      try {
+        return fs.statSync(file).size;
+      } catch {
+        return 0;
+      }
+    };
+    return { failures: size(this.failuresFile), verification: size(this.verificationFile) };
+  }
+
+  rollback(mark) {
+    fs.truncateSync(this.failuresFile, mark.failures);
+    fs.truncateSync(this.verificationFile, mark.verification);
+  }
+
   /** One message (or folder, when uid is empty) that could not be copied. */
   fail({ account, folder, uid = '', reason }) {
     fs.appendFileSync(this.failuresFile, `${JSON.stringify({ account, folder, uid, reason })}\n`, { mode: 0o600 });
@@ -151,6 +168,15 @@ class JobStore {
     if (!job.secrets) throw new HttpError(409, 'Credenciais já removidas; crie uma nova migração');
     const secrets = decryptJson(job.secrets, this.secret);
     return { ...job, accounts: job.accounts.map((a, i) => ({ ...a, ...secrets[i] })) };
+  }
+
+  /** A job that a schedule will run again must keep its encrypted passwords after each run. */
+  setKeepCredentials(id) {
+    const file = path.join(this.dir(id), 'job.json');
+    const job = readJson(file);
+    if (job && job.secrets && !(job.options && job.options.keepCredentials)) {
+      writeAtomic(file, JSON.stringify({ ...job, options: { ...job.options, keepCredentials: true } }));
+    }
   }
 
   scrub(id) {

@@ -112,6 +112,7 @@ Views.migracoes = (() => {
     renderChips();
     const test = FILTERS.find(([key]) => key === view.filter)[2];
     const rows = view.jobs.filter(test).filter((j) => !view.query || jobTitle(j).toLowerCase().includes(view.query));
+    view.page = Math.min(view.page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1)); // deleting jobs can leave the page past the end
     if (rows.length === 0) {
       refs.table.replaceChildren(emptyState('Sem migrações a mostrar', view.jobs.length ? 'Nenhuma corresponde ao filtro.' : 'Crie a primeira migração para a ver aqui.'));
       return;
@@ -154,7 +155,8 @@ Views.ativas = (() => {
     const last = list[list.length - 1];
     const span = last.at - first.at;
     if (list.length < 2 || span < 1000) return { msgs: 0, mb: 0 };
-    return { msgs: ((last.copied - first.copied) / span) * PER_MINUTE, mb: ((last.bytes - first.bytes) / span / 1048576) * PER_MINUTE };
+    // totals restart when a job is resumed, so the first readings can go backwards: never show a negative speed
+    return { msgs: Math.max(0, ((last.copied - first.copied) / span) * PER_MINUTE), mb: Math.max(0, ((last.bytes - first.bytes) / span / 1048576) * PER_MINUTE) };
   }
 
   function metric(label, value) {
@@ -328,10 +330,12 @@ Views.monitor = (() => {
   }
 
   async function load() {
+    const id = jobId;
     let data;
     try {
-      data = await api('GET', `api/jobs/${jobId}?detail=1`);
+      data = await api('GET', `api/jobs/${id}?detail=1`);
     } catch (err) {
+      if (id !== jobId) return;
       if (err.status === 404) {
         root.replaceChildren(emptyState('Migração não encontrada', 'Pode ter sido apagada.', el('a', { className: 'button', href: '#/migracoes', textContent: 'Ver migrações' })));
         current = null;
@@ -339,6 +343,7 @@ Views.monitor = (() => {
       }
       throw err;
     }
+    if (id !== jobId) return; // the user moved to another migration while this request was in flight
     if (!refs.head) build();
     current = data.status;
     $('#pageTitle').textContent = jobTitle(current);

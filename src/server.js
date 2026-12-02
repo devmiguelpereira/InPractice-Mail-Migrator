@@ -26,6 +26,13 @@ const STATIC = {
   '/fonts/sora-latin-ext.woff2': ['fonts/sora-latin-ext.woff2', 'font/woff2'],
 };
 const BODY_LIMIT = 2 * 1024 * 1024;
+const LOGIN_BODY_LIMIT = 4 * 1024; // the only unauthenticated body: keep it tiny
+const SESSION_ABSOLUTE_MS = 24 * 3600 * 1000; // sliding expiry never extends a session past this
+const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const HSTS = 'max-age=15552000';
+const NOISE_WINDOW_MS = 60 * 1000;
+const NOISE_PER_WINDOW = 30;
+const NOISE_STATUSES = [401, 404, 405];
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const LOGIN_DELAY_MS = 700;
@@ -75,20 +82,45 @@ function readTextOrEmpty(file) {
   }
 }
 
-async function readJsonBody(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > BODY_LIMIT) throw new HttpError(413, 'Pedido demasiado grande');
-    chunks.push(chunk);
-  }
-  if (size === 0) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new HttpError(400, 'JSON inválido');
-  }
+/**
+ * Reads a JSON object from the request. Past `limit` the rest of the upload is discarded (not destroyed), so the
+ * 413 can still be delivered; the caller closes the connection afterwards.
+ */
+function readJsonBody(req, limit = BODY_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooBig = false;
+    req.on('data', (chunk) => {
+      if (tooBig) return;
+      size += chunk.length;
+      if (size > limit) {
+        tooBig = true;
+        chunks.length = 0;
+        reject(new HttpError(413, 'Pedido demasiado grande'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', reject);
+    req.on('end', () => {
+      if (tooBig) return;
+      if (size === 0) {
+        resolve({});
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        reject(new HttpError(400, 'JSON inválido'));
+        return;
+      }
+      // every route reads fields from the body, so anything but an object (null, 5, "x", [..]) is refused here
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) reject(new HttpError(400, 'JSON inválido'));
+      else resolve(parsed);
+    });
+  });
 }
 
 function parseCookies(header) {
@@ -99,6 +131,27 @@ function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = n
   const ops = createOpsRoutes({ config, store, manager, scheduler, settings, appLog, io: { sendJson, readJsonBody } });
   const sessions = new Map();
   const loginFails = new Map();
+
+  // Expired sessions and old lock records are never revisited by their owners, so drop them periodically.
+  setInterval(() => {
+    const now = Date.now();
+    for (const [token, s] of sessions) if (s.expires < now || now - s.created > SESSION_ABSOLUTE_MS) sessions.delete(token);
+    for (const [ip, rec] of loginFails) if (now - rec.last > LOGIN_LOCK_MS) loginFails.delete(ip);
+  }, SWEEP_INTERVAL_MS).unref();
+
+  // Probing without a session (404/401/405) could fill the daily log and push real events out: cap it per minute.
+  const noise = { windowStart: 0, count: 0, dropped: 0 };
+  function allowNoise() {
+    const now = Date.now();
+    if (now - noise.windowStart > NOISE_WINDOW_MS) {
+      if (noise.dropped > 0) appLog.warn('http.noise_dropped', { count: noise.dropped });
+      Object.assign(noise, { windowStart: now, count: 0, dropped: 0 });
+    }
+    noise.count += 1;
+    if (noise.count <= NOISE_PER_WINDOW) return true;
+    noise.dropped += 1;
+    return false;
+  }
 
   // The proxy appends the real client IP to the END of X-Forwarded-For; earlier entries are client-supplied
   // and can be rotated freely to dodge the login lock, so only the last one is trusted.
@@ -112,7 +165,7 @@ function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = n
     const token = parseCookies(req.headers.cookie).mmsid;
     const session = token && sessions.get(token);
     if (!session) return null;
-    if (session.expires < Date.now()) {
+    if (session.expires < Date.now() || Date.now() - session.created > SESSION_ABSOLUTE_MS) {
       sessions.delete(token);
       return null;
     }
@@ -137,14 +190,15 @@ function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = n
 
   async function login(req, res) {
     const ip = clientIp(req);
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, LOGIN_BODY_LIMIT);
+    if (typeof body.password !== 'string') throw new HttpError(400, 'Palavra-passe em falta');
     if (!config.passwordHash) {
       appLog.error('auth.unconfigured');
       throw new HttpError(503, 'Acesso não configurado no servidor (APP_PASSWORD_HASH em falta)');
     }
     const locked = isLocked(ip);
     const ok = !locked && verifyPassword(body.password, config.passwordHash);
-    recordLogin(ip, ok);
+    if (!locked) recordLogin(ip, ok); // attempts while locked must not extend the lock
     if (!ok) {
       appLog.warn(locked ? 'auth.locked' : 'auth.failed', { ip: maskIp(ip) });
       await new Promise((resolve) => setTimeout(resolve, LOGIN_DELAY_MS));
@@ -152,7 +206,7 @@ function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = n
     }
     const token = randomToken();
     const csrf = randomToken();
-    sessions.set(token, { csrf, expires: Date.now() + config.sessionTtlMs });
+    sessions.set(token, { csrf, created: Date.now(), expires: Date.now() + config.sessionTtlMs });
     appLog.info('auth.login', { ip: maskIp(ip) });
     const cookie = `mmsid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${config.sessionTtlMs / 1000}${isHttps(req) ? '; Secure' : ''}`;
     res.setHeader('Set-Cookie', cookie);
@@ -343,27 +397,37 @@ function createServer({ config, store, manager, appLog = NOOP_LOG, scheduler = n
   }
 
   /** Mutations, errors and slow requests are logged; routine polling and static files are not. */
-  function logRequest(req, res, ms) {
+  function logRequest(req, res, ms, ip) {
     const route = routeOf(req);
     const routine = req.method === 'GET' && res.statusCode < 400 && ms < SLOW_REQUEST_MS
       && (STATIC[route] || ROUTINE_ROUTES.includes(route));
     if (routine) return;
+    if (NOISE_STATUSES.includes(res.statusCode) && !allowNoise()) return;
     let level = 'info';
     if (res.statusCode >= 500) level = 'error';
     else if (res.statusCode >= 400 || ms >= SLOW_REQUEST_MS) level = 'warn';
-    appLog[level]('http.request', { method: req.method, route, status: res.statusCode, ms, ip: maskIp(clientIp(req)) });
+    appLog[level]('http.request', { method: req.method, route, status: res.statusCode, ms, ip: maskIp(ip) });
   }
 
   return http.createServer((req, res) => {
     const startedAt = Date.now();
-    res.on('finish', () => logRequest(req, res, Date.now() - startedAt));
+    const ip = clientIp(req); // taken now: after an aborted upload the socket is already gone when the response finishes
+    res.on('finish', () => {
+      try {
+        logRequest(req, res, Date.now() - startedAt, ip);
+      } catch {
+        // logging must never take the server down
+      }
+    });
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+    if (isHttps(req)) res.setHeader('Strict-Transport-Security', HSTS);
     route(req, res).catch((err) => {
       const known = err instanceof HttpError;
       if (!known) {
         process.stderr.write(`mailmigrate: ${err.stack || err}\n`);
         appLog.error('http.unhandled', { method: req.method, route: routeOf(req), err });
       }
+      if (known && err.status === 413) res.setHeader('Connection', 'close'); // the rest of the upload is not wanted
       if (res.headersSent) return res.end();
       return sendJson(res, known ? err.status : 500, { ok: false, error: known ? err.message : 'Erro interno' });
     });

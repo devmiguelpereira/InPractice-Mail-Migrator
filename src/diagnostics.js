@@ -2,7 +2,7 @@
 
 const os = require('node:os');
 const pkg = require('../package.json');
-const { sanitizeValue, sanitizeString } = require('./applog');
+const { sanitizeValue, sanitizeString, maskIdentity } = require('./applog');
 
 const MB = 1024 * 1024;
 const MAX_JOBS = 50;
@@ -56,7 +56,7 @@ function jobRecord(store, status) {
     ...store.describe(status.id),
     totals: status.totals,
     accounts: accounts.slice(0, MAX_ACCOUNTS_PER_JOB).map((a) => ({
-      label: a.label, state: a.state, copied: a.copied, skipped: a.skipped, failed: a.failed, missing: a.missing || 0, bytes: a.bytes, error: a.error,
+      label: String(a.label || '').split(' -> ').map(maskIdentity).join(' -> '), state: a.state, copied: a.copied, skipped: a.skipped, failed: a.failed, missing: a.missing || 0, bytes: a.bytes, error: a.error,
     })),
     accountsOmitted: Math.max(0, accounts.length - MAX_ACCOUNTS_PER_JOB),
     verification: summariseVerification(store.readVerification(status.id)),

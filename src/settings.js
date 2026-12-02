@@ -10,12 +10,12 @@ const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
 const HOUR_MS = 3600 * 1000;
 
 const RULES = {
-  maxConcurrentJobs: { label: 'Migrações em simultâneo', min: 1, max: 10 },
-  credentialsTtlHours: { label: 'Retenção das credenciais (horas)', min: 1, max: 720 },
-  sessionTtlHours: { label: 'Duração da sessão (horas)', min: 1, max: 72 },
+  maxConcurrentJobs: { label: 'Migrações em simultâneo', min: 1, max: 5 },
+  credentialsTtlHours: { label: 'Retenção das credenciais (horas)', min: 1, max: 168 },
+  sessionTtlHours: { label: 'Duração da sessão (horas)', min: 1, max: 24 },
   logLevel: { label: 'Nível do log', values: LOG_LEVELS },
-  logRetentionDays: { label: 'Dias de log guardados', min: 1, max: 90 },
-  logMaxMbPerDay: { label: 'Tamanho máximo do log por dia (MB)', min: 1, max: 200 },
+  logRetentionDays: { label: 'Dias de log guardados', min: 1, max: 30 },
+  logMaxMbPerDay: { label: 'Tamanho máximo do log por dia (MB)', min: 1, max: 100 },
 };
 
 function validValue(key, value) {

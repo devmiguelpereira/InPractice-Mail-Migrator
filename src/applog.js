@@ -40,6 +40,12 @@ function scrubPaths(text) {
     .reduce((acc, p) => acc.split(p).join('<app>'), text);
 }
 
+/** Masks a login name: e-mail addresses via maskEmail, any other identity keeps only its first character. */
+const maskIdentity = (value) => {
+  const text = String(value || '');
+  return text.includes('@') ? maskEmail(text) : `${text.slice(0, 1)}***`;
+};
+
 const sanitizeString = (text) => scrubPaths(maskEmail(text)).slice(0, MAX_STRING);
 
 /** Coarse, stable category of a failure, so the analysis can count causes instead of reading messages. */
@@ -148,7 +154,9 @@ class AppLog {
       this.rollTo(stamp.toISOString().slice(0, 10));
       const record = { ...sanitizeValue(data), type: 'log', ts: stamp.toISOString(), level, event };
       const line = `${JSON.stringify(record)}\n`;
-      const cap = level === 'error' ? this.maxBytes * ERROR_CAP_FACTOR : this.maxBytes;
+      // errors and authentication events may exceed the cap a little: a flooded day must never hide them
+      const priority = level === 'error' || event.startsWith('auth.');
+      const cap = priority ? this.maxBytes * ERROR_CAP_FACTOR : this.maxBytes;
       if (this.bytes + line.length > cap) {
         this.markTruncated(stamp);
         return;
@@ -228,7 +236,7 @@ class AppLog {
       if (partial) lines.shift(); // the first line of a cut tail is incomplete
       for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
         const record = parseLine(lines[i]);
-        const wanted = record && LEVELS[record.level] >= min && (!after || record.ts > after)
+        const wanted = record && LEVELS[record.level] >= min && (!after || record.ts >= after)
           && (!needle || lines[i].toLowerCase().includes(needle));
         if (wanted) found.push(record);
       }
@@ -283,5 +291,5 @@ const NOOP_LOG = {
 };
 
 module.exports = {
-  AppLog, NOOP_LOG, errorClass, errorInfo, maskEmail, maskIp, hashId, sanitizeValue, sanitizeString,
+  AppLog, NOOP_LOG, errorClass, errorInfo, maskEmail, maskIdentity, maskIp, hashId, sanitizeValue, sanitizeString,
 };

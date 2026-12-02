@@ -68,6 +68,10 @@ Views.agendador = (() => {
         el('button', {
           type: 'button', className: 'primary', textContent: 'Guardar',
           onclick: () => {
+            if (!input.value) {
+              toast('Escolha a data e a hora', 'err');
+              return;
+            }
             editing = null;
             act(() => api('PATCH', `api/schedules/${s.id}`, { runAt: new Date(input.value).toISOString() }), 'Agendamento atualizado');
           },

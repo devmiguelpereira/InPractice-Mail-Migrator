@@ -323,3 +323,29 @@ test('a manual folder rule sends the folder to the chosen destination, creating 
   assert.equal(servers.dst.folders.has('INBOX.Café'), false);
   assert.equal(status.totals.missing, 0); // verification follows the mapped destination
 });
+
+test('a connection that drops mid-folder is retried without counting the same mail twice', async () => {
+  const servers = buildServers();
+  const client = factoryFor({ 'src.test': servers.src, 'dst.test': servers.dst });
+  let fetchCalls = 0;
+  const flaky = (ep, auth, opts) => {
+    const c = client(ep, auth, opts);
+    if (ep.host === 'src.test') {
+      const original = c.fetchOne.bind(c);
+      c.fetchOne = async (...args) => {
+        fetchCalls += 1;
+        if (fetchCalls === 2) throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }); // after one message was copied
+        return original(...args);
+      };
+    }
+    return c;
+  };
+  const { final, status, log } = await runWith(makeJob(), flaky);
+  assert.equal(final, 'done');
+  assert.match(log, /Problema de ligação/);
+  assert.equal(servers.dst.subjects('INBOX').length, 3); // nothing lost, nothing duplicated
+  assert.deepEqual(
+    { copied: status.totals.copied, skipped: status.totals.skipped, failed: status.totals.failed, missing: status.totals.missing },
+    { copied: 5, skipped: 1, failed: 0, missing: 0 }, // the one message copied before the drop is not also "skipped"
+  );
+});

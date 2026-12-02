@@ -412,3 +412,59 @@ test('the browser code has no syntax errors and every page registers itself with
   views.filter((v) => v !== 'nova').forEach((view) => assert.ok(registered.includes(view), `no module registers Views.${view}`));
   views.forEach((view) => assert.ok(main.includes(`view: '${view}'`), `main.js has no route for ${view}`));
 });
+
+test('a login body that is not an object is a 400, never an unhandled 500', async () => {
+  const app = await startApp();
+  for (const raw of ['null', '5', '"x"', '[]']) {
+    const res = await fetch(`${app.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw });
+    assert.equal(res.status, 400, raw);
+  }
+  const noPassword = await fetch(`${app.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(noPassword.status, 400);
+  const logged = app.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(logged.some((e) => e.event === 'http.unhandled'), false);
+  await app.close();
+});
+
+test('the unauthenticated login accepts only a tiny body', async () => {
+  const app = await startApp();
+  const big = JSON.stringify({ password: 'x'.repeat(5000) });
+  const res = await fetch(`${app.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: big });
+  assert.equal(res.status, 413);
+  await app.close();
+});
+
+test('probing unknown paths cannot flood the log: the excess is counted, not written', async () => {
+  const app = await startApp();
+  for (let i = 0; i < 45; i += 1) await fetch(`${app.base}/nope-${i}`);
+  const logged = app.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(logged.filter((e) => e.event === 'http.request' && e.status === 404).length, 30);
+  await app.close();
+});
+
+test('HSTS is sent on HTTPS responses behind a trusted proxy and not on plain HTTP', async () => {
+  const secure = await startApp({ trustProxy: true });
+  const https = await fetch(`${secure.base}/health`, { headers: { 'X-Forwarded-Proto': 'https' } });
+  assert.match(https.headers.get('strict-transport-security'), /max-age=\d+/);
+  assert.equal((await fetch(`${secure.base}/health`)).headers.get('strict-transport-security'), null);
+  await secure.close();
+});
+
+test('scheduling an existing job through the API keeps its credentials for later runs', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const id = app.store.create({ ...jobBody(), options: { verifyCert: false, dryRun: false, exclude: [], maxSizeMb: 0, keepCredentials: false } });
+  const created = await call(app, 'POST', '/api/schedules', { ...session, body: { jobId: id, runAt: future(5), repeatHours: 12 } });
+  assert.equal(created.res.status, 200);
+  assert.equal(app.store.loadJob(id).options.keepCredentials, true);
+  await app.close();
+});
+
+test('settings cannot be pushed past the safe maxima', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  for (const patch of [{ maxConcurrentJobs: 6 }, { logRetentionDays: 31 }, { logMaxMbPerDay: 101 }, { sessionTtlHours: 25 }, { credentialsTtlHours: 169 }]) {
+    assert.equal((await call(app, 'PUT', '/api/settings', { ...session, body: patch })).res.status, 422, JSON.stringify(patch));
+  }
+  await app.close();
+});

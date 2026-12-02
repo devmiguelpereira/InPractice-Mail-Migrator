@@ -8,14 +8,19 @@ const { randomToken } = require('./secure');
 function resolveSecret(env, dataDir) {
   if (env.APP_SECRET) return env.APP_SECRET;
   const file = path.join(dataDir, '.secret');
+  let existing = null;
   try {
-    return fs.readFileSync(file, 'utf8').trim();
-  } catch {
-    const secret = randomToken(48);
-    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, secret, { mode: 0o600 });
-    return secret;
+    existing = fs.readFileSync(file, 'utf8').trim();
+  } catch (err) {
+    // only a missing file means "first run": any other failure must not silently mint a new key (it would orphan every stored credential)
+    if (err.code !== 'ENOENT') throw new Error(`Não foi possível ler ${file} (${err.code}). Corrija a permissão ou defina APP_SECRET.`);
   }
+  if (existing) return existing;
+  if (fs.existsSync(file)) throw new Error(`${file} existe mas está vazio. Apague-o ou defina APP_SECRET.`);
+  const secret = randomToken(48);
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, secret, { mode: 0o600, flag: 'wx' });
+  return secret;
 }
 
 function normalizeBasePath(value) {

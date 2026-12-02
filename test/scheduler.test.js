@@ -135,6 +135,9 @@ test('a job with a pending schedule keeps its credentials past the retention per
   assert.deepEqual(env.store.scrubExpired(() => false, (id) => env.scheduler.protects(id)), []);
   assert.equal(env.store.hasCredentials(jobId), true);
   env.scheduler.update(env.scheduler.list()[0].id, { enabled: false });
+  // a paused schedule can be resumed later, so it still needs the passwords
+  assert.deepEqual(env.store.scrubExpired(() => false, (id) => env.scheduler.protects(id)), []);
+  env.scheduler.removeForJob(jobId);
   assert.deepEqual(env.store.scrubExpired(() => false, (id) => env.scheduler.protects(id)), [jobId]);
 });
 
@@ -144,4 +147,45 @@ test('a scheduled job that has not run yet is never picked up as an interrupted 
   env.scheduler.create({ jobId, runAt: iso(T0 + HOUR) });
   assert.equal(env.store.status(jobId, false).canResume, false);
   assert.deepEqual(env.store.autoResumeCandidates(() => false), []);
+});
+
+test('a repeating schedule without a cut-off gets a default end, and an absurdly old start cannot hang the tick', () => {
+  const env = make();
+  const jobId = env.newJob();
+  const item = env.scheduler.create({ jobId, runAt: iso(T0 + HOUR), repeatHours: 1 });
+  assert.equal(item.until, T0 + HOUR + 90 * 24 * HOUR);
+
+  const old = env.newJob();
+  env.scheduler.create({ jobId: old, runAt: '2020-01-01T00:00:00Z', repeatHours: 1, until: '2020-06-01T00:00:00Z' });
+  env.clock.now = Date.parse('2026-06-01T00:00:00Z');
+  const startedAt = Date.now();
+  env.scheduler.tick(); // ~55,000 missed intervals: must be computed, not looped
+  assert.ok(Date.now() - startedAt < 1000);
+  assert.ok(env.started.some(([id]) => id === old));
+  assert.equal(env.scheduler.list().find((s) => s.jobId === old).state, 'finished');
+});
+
+test('start times outside a sane window and over-long repetitions are refused', () => {
+  const env = make();
+  const jobId = env.newJob();
+  assert.throws(() => env.scheduler.create({ jobId, runAt: '1999-01-01T00:00:00Z' }), { status: 422 });
+  assert.throws(() => env.scheduler.create({ jobId, runAt: '2999-01-01T00:00:00Z' }), { status: 422 });
+  assert.throws(() => env.scheduler.create({ jobId, runAt: iso(T0), repeatHours: 1, until: iso(T0 + 400 * 24 * HOUR) }), { status: 422 });
+});
+
+test('a rejected update leaves the live schedule exactly as it was', () => {
+  const env = make();
+  const jobId = env.newJob();
+  const { id } = env.scheduler.create({ jobId, runAt: iso(T0 + HOUR), repeatHours: 6, until: iso(T0 + 20 * HOUR) });
+  const before = JSON.stringify(env.scheduler.list()[0]);
+  assert.throws(() => env.scheduler.update(id, { runAt: iso(T0 + 30 * HOUR) }), { status: 422 }); // later than "until"
+  assert.equal(JSON.stringify(env.scheduler.list()[0]), before); // runAt, nextRun and state are all unchanged
+});
+
+test('a failure while saving never escapes the timer callback', () => {
+  const env = make();
+  const jobId = env.newJob();
+  env.scheduler.create({ jobId, runAt: iso(T0) });
+  env.scheduler.save = () => { throw new Error('disk full'); };
+  assert.doesNotThrow(() => env.scheduler.tick());
 });

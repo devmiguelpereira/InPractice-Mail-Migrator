@@ -58,6 +58,7 @@ class Migration {
     this.dst = null;
     this.acc = null;
     this.folderFailed = 0; // server-refused messages of the folder being synced
+    this.carryCopied = 0; // copies made by an earlier attempt of the same folder (they match the destination on the retry)
     const DAY_MS = 24 * 3600 * 1000;
     this.dateWindow = {
       since: this.opts.since ? Date.parse(`${this.opts.since}T00:00:00Z`) : null,
@@ -153,13 +154,35 @@ class Migration {
     }
   }
 
+  /** Counters a failed attempt must hand back before the folder is tried again. */
+  snapshot() {
+    const { acc } = this;
+    const { totals } = this.rep.status;
+    return {
+      acc: { skipped: acc.skipped, failed: acc.failed, missing: acc.missing, copied: acc.copied },
+      totals: { skipped: totals.skipped, failed: totals.failed, missing: totals.missing },
+      mark: this.rep.mark(),
+    };
+  }
+
+  restore(before) {
+    Object.assign(this.acc, { skipped: before.acc.skipped, failed: before.acc.failed, missing: before.acc.missing });
+    Object.assign(this.rep.status.totals, before.totals);
+    this.rep.rollback(before.mark);
+  }
+
   async syncWithRetry(account, folder, dstPaths) {
+    let carry = 0;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+      const before = this.snapshot();
+      this.carryCopied = carry;
       try {
         await this.syncFolder(folder, dstPaths);
         return;
       } catch (err) {
         if (err instanceof StopRequested || attempt === MAX_RETRIES) throw err;
+        carry += this.acc.copied - before.acc.copied; // written before the link dropped; counted as copied once
+        this.restore(before); // skipped, failed and missing are recomputed by the next pass
         this.rep.log(`Problema de ligação (${describeError(err)}), tentativa ${attempt}/${MAX_RETRIES}`);
         this.appLog.warn('folder.retry', {
           jobId: this.jobId, folderId: hashId(folder.src), attempt, errorClass: errorClass(err), code: err.code, srcHost: this.job.src.host, dstHost: this.job.dst.host,
@@ -232,8 +255,10 @@ class Migration {
     const totals = this.rep.status.totals;
     const pending = [];
     const remaining = new Map(dstKeys); // consume one destination copy per source message
+    let matched = 0;
     for (const m of messages) {
       if ((remaining.get(m.key) || 0) > 0) {
+        matched += 1;
         remaining.set(m.key, remaining.get(m.key) - 1);
         this.acc.skipped += 1;
         totals.skipped += 1;
@@ -245,6 +270,10 @@ class Migration {
         pending.push(m);
       }
     }
+    // messages copied by an earlier attempt of this folder match the destination now: they were copied, not skipped
+    const credit = Math.min(this.carryCopied, matched);
+    this.acc.skipped -= credit;
+    totals.skipped -= credit;
     return pending;
   }
 

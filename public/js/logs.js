@@ -60,19 +60,34 @@ Views.logs = (() => {
     return `api/logs?${params}`;
   }
 
+  let generation = 0; // bumped on every reload, so a slower request for an old filter cannot add its rows
+  const seenAtAfter = new Set(); // shown entries that share the newest timestamp (the server compares with >=)
+  const remember = () => {
+    seenAtAfter.clear();
+    entries.filter((e) => e.ts === after).forEach((e) => seenAtAfter.add(JSON.stringify(e)));
+  };
+
   async function reload() {
+    generation += 1;
+    const mine = generation;
     const { entries: fresh } = await api('GET', query());
+    if (mine !== generation) return;
     entries = fresh;
     after = fresh.length ? fresh[fresh.length - 1].ts : after;
+    remember();
     render();
     refs.scroller.scrollTop = refs.scroller.scrollHeight;
   }
 
   async function fetchNew() {
-    const { entries: fresh } = await api('GET', query({ after }));
+    const mine = generation;
+    const { entries: incoming } = await api('GET', query({ after }));
+    if (mine !== generation) return;
+    const fresh = incoming.filter((e) => !(e.ts === after && seenAtAfter.has(JSON.stringify(e))));
     if (fresh.length === 0) return;
     entries = [...entries, ...fresh].slice(-MAX_ROWS);
     after = fresh[fresh.length - 1].ts;
+    remember();
     render();
   }
 

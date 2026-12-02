@@ -86,3 +86,23 @@ test('helpers: ip masking, folder hashing and error classes', () => {
   assert.equal(errorClass({ responseStatus: 'NO' }), 'server_refusal');
   assert.equal(errorClass(new Error('x')), 'other');
 });
+
+test('tail with "after" keeps entries that share the last timestamp, so polling never skips one', () => {
+  const dir = tmp();
+  const fixed = Date.parse('2026-03-10T12:00:00.000Z');
+  const log = new AppLog({ dir, now: () => fixed });
+  log.info('first');
+  const after = new Date(fixed).toISOString();
+  log.info('second'); // written in the same millisecond
+  assert.deepEqual(log.tail({ after }).map((e) => e.event), ['first', 'second']);
+});
+
+test('authentication events may exceed the daily cap, ordinary lines may not', () => {
+  const dir = tmp();
+  const log = new AppLog({ dir, maxBytesPerDay: 400 });
+  for (let i = 0; i < 20; i += 1) log.info('noise', { i, pad: 'x'.repeat(40) });
+  log.warn('auth.failed', { ip: '1.2.3.x' });
+  const events = readLines(dir).map((r) => r.event);
+  assert.ok(events.includes('auth.failed'));
+  assert.ok(events.filter((e) => e === 'noise').length < 20);
+});

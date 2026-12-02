@@ -42,6 +42,16 @@ manager.isProtected = (id) => scheduler.protects(id);
 const server = createServer({ config, store, manager, appLog, scheduler, settings });
 const metrics = startMetrics({ appLog, manager });
 
+// Deployment hazards that are silent otherwise: say so in the log and on stderr (the Passenger log).
+if (!process.env.APP_SECRET) {
+  appLog.warn('config.secret_in_data_dir', {});
+  process.stderr.write('mailmigrate: AVISO: APP_SECRET não definido; a chave de cifra fica em DATA_DIR/.secret, junto aos dados. Defina APP_SECRET no cPanel.\n');
+}
+if (!config.trustProxy) {
+  appLog.warn('config.trust_proxy_off', {});
+  process.stderr.write('mailmigrate: AVISO: TRUST_PROXY não definido; atrás do Passenger todos os pedidos parecem vir do mesmo IP e o cookie não leva Secure.\n');
+}
+
 appLog.info('app.start', {
   version: pkg.version, node: process.version, pid: process.pid, port: config.port, basePath: Boolean(config.basePath),
   trustProxy: config.trustProxy, maxConcurrentJobs: config.maxConcurrentJobs, credentialsTtlHours: config.credentialsTtlHours,
@@ -60,11 +70,14 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const HOUR_MS = 3600 * 1000;
+const RESUME_RETRY_MS = 5 * 60 * 1000;
 manager.sweepCredentials(); // expire first, so jobs past the retention period are not resumed
 manager.resumeInterrupted();
 // Jobs that were updated moments ago may still be alive in another instance; look again once they are stale.
 setTimeout(() => manager.resumeInterrupted(), (config.staleSeconds + 5) * 1000).unref();
 setInterval(() => manager.sweepCredentials(), HOUR_MS).unref();
+// Jobs that did not fit under the concurrency limit at startup are retried until a slot frees up.
+setInterval(() => manager.resumeInterrupted(), RESUME_RETRY_MS).unref();
 scheduler.tick(); // anything that fell due while the process was down runs now
 setInterval(() => scheduler.tick(), SCHEDULER_TICK_MS).unref();
 

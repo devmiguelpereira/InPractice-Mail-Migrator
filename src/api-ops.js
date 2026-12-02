@@ -38,7 +38,9 @@ function createOpsRoutes({ config, store, manager, scheduler, settings, appLog, 
       const body = await readJsonBody(req);
       if (!store.exists(String(body.jobId))) throw new HttpError(404, 'Job não encontrado');
       if (!store.hasCredentials(body.jobId)) throw new HttpError(409, 'Credenciais já removidas; crie uma nova migração');
-      return sendJson(res, 200, { ok: true, schedule: scheduler.create(body) });
+      const schedule = scheduler.create(body);
+      store.setKeepCredentials(body.jobId);
+      return sendJson(res, 200, { ok: true, schedule });
     }
     if (id && action === 'run' && req.method === 'POST') return sendJson(res, 200, { ok: true, schedule: scheduler.runNow(id) });
     if (id && !action && req.method === 'PATCH') return sendJson(res, 200, { ok: true, schedule: scheduler.update(id, await readJsonBody(req)) });

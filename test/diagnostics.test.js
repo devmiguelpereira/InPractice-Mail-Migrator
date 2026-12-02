@@ -69,3 +69,26 @@ test('the diagnostic file is NDJSON and never exposes passwords, e-mail addresse
   assert.equal(text.includes('Clientes Confidenciais'), false);
   assert.equal(text.includes('segredo comercial'), false);
 });
+
+test('a failure while recording a job outcome is logged and never becomes an unhandled rejection', async () => {
+  const env = makeEnv();
+  const input = jobInput();
+  input.options.keepCredentials = false; // so the finished job calls store.scrub
+  const id = env.store.create(input);
+  env.store.scrub = () => { throw new Error('disk full'); };
+  await assert.doesNotReject(env.manager.start(id));
+  const events = env.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(events.some((e) => e.event === 'job.execute_failed' && e.jobId === id));
+  assert.equal(env.manager.isLive(id), false);
+});
+
+test('login names that are not e-mail addresses are masked in the diagnostic file too', () => {
+  const env = makeEnv();
+  const id = env.store.create({ ...jobInput(), accounts: [{ src_user: 'jdoe', src_pass: 'x', dst_user: 'mary', dst_pass: 'y' }] });
+  env.store.reporter(id, env.store.loadJob(id)); // writes status.json with the account label "jdoe -> mary"
+  const text = buildDiagnostics({ config: env.config, store: env.store, manager: env.manager, appLog: env.appLog, days: 1 });
+  const job = text.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.type === 'job');
+  assert.equal(job.accounts[0].label, 'j*** -> m***');
+  assert.equal(text.includes('jdoe'), false);
+  assert.equal(text.includes('mary'), false);
+});
