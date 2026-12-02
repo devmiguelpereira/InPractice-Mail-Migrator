@@ -94,11 +94,13 @@ function createServer({ config, store, manager }) {
   async function login(req, res) {
     const ip = clientIp(req);
     const body = await readJsonBody(req);
-    const ok = !isLocked(ip) && Boolean(config.passwordHash) && verifyPassword(body.password, config.passwordHash);
+    if (!config.passwordHash) throw new HttpError(503, 'Acesso não configurado no servidor (APP_PASSWORD_HASH em falta)');
+    const locked = isLocked(ip);
+    const ok = !locked && verifyPassword(body.password, config.passwordHash);
     recordLogin(ip, ok);
     if (!ok) {
       await new Promise((resolve) => setTimeout(resolve, LOGIN_DELAY_MS));
-      throw new HttpError(401, 'Senha incorreta ou acesso temporariamente bloqueado');
+      throw new HttpError(locked ? 429 : 401, locked ? 'Demasiadas tentativas; acesso temporariamente bloqueado' : 'Senha incorreta');
     }
     const token = randomToken();
     const csrf = randomToken();

@@ -105,8 +105,21 @@ class Migration {
       this.throwIfStopped();
       this.rep.status.folderIndex = n + 1;
       this.rep.status.folder = folder.src;
-      await this.syncWithRetry(account, folder, dstPaths);
+      await this.syncFolderIsolated(account, folder, dstPaths);
       this.rep.status.totals.folders += 1;
+    }
+  }
+
+  /** A folder that keeps failing is logged and counted; the remaining folders still run. */
+  async syncFolderIsolated(account, folder, dstPaths) {
+    try {
+      await this.syncWithRetry(account, folder, dstPaths);
+    } catch (err) {
+      if (err instanceof StopRequested) throw err;
+      this.acc.failed += 1;
+      this.rep.status.totals.failed += 1;
+      this.rep.log(`ERRO pasta ${folder.src}: ${describeError(err)} (continuando com as restantes)`);
+      await this.open(account); // the link may be dead after the last attempt
     }
   }
 
@@ -142,9 +155,12 @@ class Migration {
   async listDestinationKeys(path) {
     const lock = await this.dst.getMailboxLock(path, { readOnly: true });
     try {
-      const keys = new Set();
+      const keys = new Map(); // key -> how many copies the destination already holds
       if (this.dst.mailbox.exists > 0) {
-        for await (const msg of this.dst.fetch('1:*', { envelope: true })) keys.add(messageKey(msg.envelope));
+        for await (const msg of this.dst.fetch('1:*', { envelope: true })) {
+          const key = messageKey(msg.envelope);
+          keys.set(key, (keys.get(key) || 0) + 1);
+        }
       }
       return keys;
     } finally {
@@ -167,8 +183,10 @@ class Migration {
     const maxBytes = (this.opts.maxSizeMb || 0) * MB;
     const totals = this.rep.status.totals;
     const pending = [];
+    const remaining = new Map(dstKeys); // consume one destination copy per source message
     for (const m of messages) {
-      if (dstKeys.has(m.key)) {
+      if ((remaining.get(m.key) || 0) > 0) {
+        remaining.set(m.key, remaining.get(m.key) - 1);
         this.acc.skipped += 1;
         totals.skipped += 1;
       } else if (maxBytes && m.size > maxBytes) {
@@ -191,20 +209,19 @@ class Migration {
       return;
     }
     await this.ensureFolder(dst, dstPaths);
-    const dstKeys = dstPaths.has(dst) ? await this.listDestinationKeys(dst) : new Set();
+    const dstKeys = dstPaths.has(dst) ? await this.listDestinationKeys(dst) : new Map();
     const pending = this.selectPending(messages, dstKeys, src);
     this.rep.log(`${src} -> ${dst}: ${messages.length} no total, ${pending.length} a copiar`);
     this.rep.status.msgsTotal = pending.length;
-    await this.copyAll(src, dst, pending, dstKeys);
+    await this.copyAll(src, dst, pending);
   }
 
-  async copyAll(srcPath, dstPath, pending, dstKeys) {
+  async copyAll(srcPath, dstPath, pending) {
     const lock = await this.src.getMailboxLock(srcPath, { readOnly: true });
     try {
       for (const msg of pending) {
         this.throwIfStopped();
         await this.copyMessage(msg, srcPath, dstPath);
-        dstKeys.add(msg.key);
         this.rep.status.msgsDone += 1;
         this.rep.flush();
       }

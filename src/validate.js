@@ -24,7 +24,7 @@ function isPrivateAddress(ip) {
   return blocked.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4');
 }
 
-async function validateEndpoint(input, label, config, lookup) {
+async function validateEndpoint(input, label, config, lookup, allowInsecure = false) {
   const raw = input && typeof input === 'object' ? input : {};
   const host = String(raw.host || '').trim().toLowerCase();
   const port = Number(raw.port);
@@ -32,6 +32,9 @@ async function validateEndpoint(input, label, config, lookup) {
   if (!HOST_RE.test(host) && !net.isIP(host)) throw new HttpError(422, `${label}: host inválido`);
   if (!config.allowedPorts.includes(port)) throw new HttpError(422, `${label}: porta não permitida (use ${config.allowedPorts.join(' ou ')})`);
   if (!SECURITY_MODES.includes(security)) throw new HttpError(422, `${label}: modo de segurança inválido`);
+  if (security === 'none' && !allowInsecure) {
+    throw new HttpError(422, `${label}: sem TLS as senhas viajam em claro; confirme explicitamente (allowInsecure)`);
+  }
 
   let addresses;
   try {
@@ -78,9 +81,10 @@ function validateOptions(input) {
 
 async function validateJobInput(input, config, lookup = dns.lookup) {
   const body = input && typeof input === 'object' ? input : {};
+  const allowInsecure = Boolean(body.options && body.options.allowInsecure === true);
   const [src, dst] = await Promise.all([
-    validateEndpoint(body.src, 'Origem', config, lookup),
-    validateEndpoint(body.dst, 'Destino', config, lookup),
+    validateEndpoint(body.src, 'Origem', config, lookup, allowInsecure),
+    validateEndpoint(body.dst, 'Destino', config, lookup, allowInsecure),
   ]);
   return { src, dst, options: validateOptions(body.options), accounts: validateAccounts(body.accounts, config) };
 }

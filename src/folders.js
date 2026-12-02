@@ -80,7 +80,8 @@ function planFolders(srcList, dstList, options = {}) {
 function messageKey(envelope = {}) {
   const id = (envelope.messageId || '').trim();
   if (id) return `id:${id}`;
-  const date = envelope.date ? new Date(envelope.date).toISOString() : '';
+  const parsed = envelope.date ? new Date(envelope.date) : null;
+  const date = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : ''; // invalid Date headers must not throw
   const from = (envelope.from && envelope.from[0] && envelope.from[0].address) || '';
   const raw = [date, envelope.subject || '', from].join('|').toLowerCase();
   return `h:${crypto.createHash('sha1').update(raw).digest('hex')}`;

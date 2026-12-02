@@ -58,3 +58,7 @@ test('planFolders keeps the source name when the destination has no matching rol
   const plan = planFolders([folder('Drafts', '/', '\\Drafts')], [folder('INBOX', '/')], {});
   assert.deepEqual(plan, [{ src: 'Drafts', dst: 'Drafts' }]);
 });
+
+test('messageKey tolerates an invalid Date header', () => {
+  assert.match(messageKey({ subject: 'x', date: new Date('not a date') }), /^h:/);
+});

@@ -99,12 +99,17 @@ $('#form').onsubmit = async (event) => {
   const accounts = [...$('#accounts').children].map((row) => Object.fromEntries(
     FIELDS.map((field) => [field, row.querySelector(`[name=${field}]`).value]),
   ));
+  const src = endpoint('src');
+  const dst = endpoint('dst');
+  const insecure = src.security === 'none' || dst.security === 'none';
+  if (insecure && !window.confirm('ATENÇÃO: sem TLS, as senhas e o correio viajam em claro pela rede. Continuar mesmo assim?')) return;
   try {
     await api('POST', 'api/jobs', {
-      src: endpoint('src'),
-      dst: endpoint('dst'),
+      src,
+      dst,
       accounts,
       options: {
+        allowInsecure: insecure,
         verifyCert: $('#verify').checked,
         dryRun: $('#dry').checked,
         maxSizeMb: Number($('#maxsize').value),

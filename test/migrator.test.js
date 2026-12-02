@@ -157,3 +157,36 @@ test('counts a server-refused APPEND as failed and continues', async () => {
   assert.equal(reporter.status.totals.copied, 4);
   assert.equal(reporter.status.accounts[0].state, 'done_with_errors');
 });
+
+test('two id-less messages with the same subject and date are both copied, and not re-copied on rerun', async () => {
+  const servers = buildServers();
+  servers.src.addMessage('INBOX', { id: null, subject: 'alert' });
+  servers.src.addMessage('INBOX', { id: null, subject: 'alert' });
+  await run(makeJob(), servers);
+  assert.equal(servers.dst.subjects('INBOX').filter((s) => s === 'alert').length, 2);
+  await run(makeJob(), servers);
+  assert.equal(servers.dst.subjects('INBOX').filter((s) => s === 'alert').length, 2);
+});
+
+test('a folder that fails does not abort the remaining folders', async () => {
+  const servers = buildServers();
+  const client = factoryFor({ 'src.test': servers.src, 'dst.test': servers.dst });
+  const broken = (ep, auth, opts) => {
+    const c = client(ep, auth, opts);
+    if (ep.host === 'src.test') {
+      const original = c.getMailboxLock.bind(c);
+      c.getMailboxLock = async (p, o) => {
+        if (p === 'Work.2020') throw new Error('boom');
+        return original(p, o);
+      };
+    }
+    return c;
+  };
+  const job = makeJob();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-'));
+  const reporter = new Reporter(dir, job.accounts);
+  const final = await runMigration({ job, reporter, signal: new AbortController().signal, clientFactory: broken });
+  assert.equal(final, 'done_with_errors');
+  assert.equal(reporter.status.accounts[0].state, 'done_with_errors');
+  assert.deepEqual(servers.dst.subjects('INBOX.Café'), ['cafe']);
+});

@@ -8,7 +8,8 @@ const { createServer } = require('./src/server');
 
 const config = loadConfig();
 if (!config.passwordHash) {
-  process.stderr.write('mailmigrate: APP_PASSWORD_HASH não definido; ninguém conseguirá entrar. Rode "npm run hash -- SENHA".\n');
+  process.stderr.write('mailmigrate: ERRO FATAL: APP_PASSWORD_HASH não definido; ninguém conseguiria entrar. Rode "npm run hash -- SENHA" e defina a variável.\n');
+  process.exit(1);
 }
 
 const store = new JobStore(config);
