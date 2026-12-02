@@ -1,0 +1,149 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { loadConfig } = require('../src/config');
+const { hashPassword } = require('../src/secure');
+const { JobStore } = require('../src/store');
+const { JobManager } = require('../src/runner');
+const { createServer } = require('../src/server');
+const { isPrivateAddress } = require('../src/validate');
+const { FakeServer, factoryFor } = require('./helpers/fake-imap');
+
+const PASSWORD = 'correct horse';
+
+async function startApp({ allowPrivate = true } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-srv-'));
+  const base = loadConfig({
+    DATA_DIR: dataDir, APP_SECRET: 'test-secret', APP_PASSWORD_HASH: hashPassword(PASSWORD),
+    ALLOW_PRIVATE_HOSTS: allowPrivate ? '1' : '0',
+  });
+  const config = { ...base, allowedPorts: [143, 993] };
+  const src = new FakeServer({ user: 'a', pass: 'b' }).addFolder('INBOX');
+  src.addMessage('INBOX', { id: '<1@t>', subject: 'hello' });
+  const dst = new FakeServer({ user: 'c', pass: 'd' }).addFolder('INBOX');
+  const store = new JobStore(config);
+  const clientFactory = factoryFor({ '127.0.0.1': src, '127.0.0.2': dst });
+  const manager = new JobManager({ store, config, clientFactory });
+  const server = createServer({ config, store, manager });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base_ = `http://127.0.0.1:${server.address().port}`;
+  return { base: base_, server, manager, src, dst, close: () => new Promise((r) => server.close(r)) };
+}
+
+async function call(app, method, url, { body, cookie, csrf } = {}) {
+  const res = await fetch(app.base + url, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { res, json: await res.json().catch(() => null) };
+}
+
+async function login(app) {
+  const { res, json } = await call(app, 'POST', '/api/login', { body: { password: PASSWORD } });
+  assert.equal(res.status, 200);
+  return { cookie: res.headers.get('set-cookie').split(';')[0], csrf: json.csrf };
+}
+
+const jobBody = () => ({
+  src: { host: '127.0.0.1', port: 993, security: 'ssl' },
+  dst: { host: '127.0.0.2', port: 993, security: 'ssl' },
+  accounts: [{ src_user: 'a', src_pass: 'b', dst_user: 'c', dst_pass: 'd' }],
+  options: { verifyCert: false, dryRun: false, exclude: '', maxSizeMb: 0 },
+});
+
+test('serves the UI with strict security headers', async () => {
+  const app = await startApp();
+  const res = await fetch(`${app.base}/`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /MailMigrate/);
+  assert.match(res.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal((await fetch(`${app.base}/package.json`)).status, 404);
+  await app.close();
+});
+
+test('API requires authentication, rejects bad passwords and accepts the right one', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'GET', '/api/jobs')).res.status, 401);
+  assert.equal((await call(app, 'POST', '/api/login', { body: { password: 'nope' } })).res.status, 401);
+  const session = await login(app);
+  assert.equal((await call(app, 'GET', '/api/jobs', session)).res.status, 200);
+  await app.close();
+});
+
+test('state-changing requests need the CSRF token', async () => {
+  const app = await startApp();
+  const { cookie } = await login(app);
+  const { res } = await call(app, 'POST', '/api/jobs', { cookie, body: jobBody() });
+  assert.equal(res.status, 403);
+  await app.close();
+});
+
+test('creates a job, runs it to completion and scrubs credentials', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const created = await call(app, 'POST', '/api/jobs', { ...session, body: jobBody() });
+  assert.equal(created.res.status, 200);
+  const { id } = created.json;
+
+  await app.manager.live.get(id)?.promise;
+  const { json } = await call(app, 'GET', `/api/jobs/${id}`, session);
+  assert.equal(json.status.state, 'done');
+  assert.equal(json.status.totals.copied, 1);
+  assert.deepEqual(app.dst.subjects('INBOX'), ['hello']);
+  assert.equal(json.status.canResume, false);
+
+  const jobFile = fs.readFileSync(path.join(app.manager.store.dir(id), 'job.json'), 'utf8');
+  assert.equal(jobFile.includes('"secrets":null'), true);
+  assert.equal(jobFile.includes('"b"'), false);
+
+  const listed = await call(app, 'GET', '/api/jobs', session);
+  assert.equal(listed.json.jobs.length, 1);
+  assert.equal((await call(app, 'DELETE', `/api/jobs/${id}`, session)).res.status, 200);
+  assert.equal((await call(app, 'GET', `/api/jobs/${id}`, session)).res.status, 404);
+  await app.close();
+});
+
+test('credentials are encrypted at rest while the job can still be resumed', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const id = app.manager.store.create({
+    src: { host: '127.0.0.1', port: 993, security: 'ssl' }, dst: { host: '127.0.0.2', port: 993, security: 'ssl' },
+    options: { verifyCert: false, dryRun: false, exclude: [], maxSizeMb: 0 },
+    accounts: [{ src_user: 'a', src_pass: 'super-secret-src', dst_user: 'c', dst_pass: 'super-secret-dst' }],
+  });
+  const raw = fs.readFileSync(path.join(app.manager.store.dir(id), 'job.json'), 'utf8');
+  assert.equal(raw.includes('super-secret'), false);
+  assert.equal(app.manager.store.loadJob(id).accounts[0].src_pass, 'super-secret-src');
+  const { json } = await call(app, 'GET', `/api/jobs/${id}`, session);
+  assert.equal(json.status.canResume, false); // not stalled yet: still fresh/queued
+  await app.close();
+});
+
+test('rejects private hosts, bad ports and malformed input', async () => {
+  const app = await startApp({ allowPrivate: false });
+  const session = await login(app);
+  const post = (body) => call(app, 'POST', '/api/jobs', { ...session, body });
+
+  assert.equal((await post(jobBody())).res.status, 422); // 127.x is private
+  const badPort = jobBody();
+  badPort.src.host = '8.8.8.8';
+  badPort.dst.host = '8.8.4.4';
+  badPort.src.port = 22;
+  assert.equal((await post(badPort)).res.status, 422);
+  assert.equal((await post({})).res.status, 422);
+  assert.equal((await post({ ...jobBody(), accounts: [] })).res.status, 422);
+  await app.close();
+});
+
+test('isPrivateAddress covers loopback, RFC1918, link-local and mapped IPv6', () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fe80::1', '::ffff:10.0.0.1']) {
+    assert.equal(isPrivateAddress(ip), true, ip);
+  }
+  for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
+});

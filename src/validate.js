@@ -1,0 +1,88 @@
+'use strict';
+
+const dns = require('node:dns').promises;
+const net = require('node:net');
+const { HttpError } = require('./errors');
+
+const HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+const SECURITY_MODES = ['ssl', 'starttls', 'none'];
+const MAX_FIELD = 512;
+const MAX_EXCLUDES = 50;
+const MAX_SIZE_MB = 500;
+
+const blocked = new net.BlockList();
+[
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3],
+].forEach(([addr, bits]) => blocked.addSubnet(addr, bits, 'ipv4'));
+[['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]
+  .forEach(([addr, bits]) => blocked.addSubnet(addr, bits, 'ipv6'));
+
+function isPrivateAddress(ip) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  const address = mapped ? mapped[1] : ip;
+  return blocked.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4');
+}
+
+async function validateEndpoint(input, label, config, lookup) {
+  const raw = input && typeof input === 'object' ? input : {};
+  const host = String(raw.host || '').trim().toLowerCase();
+  const port = Number(raw.port);
+  const security = String(raw.security || 'ssl');
+  if (!HOST_RE.test(host) && !net.isIP(host)) throw new HttpError(422, `${label}: host inválido`);
+  if (!config.allowedPorts.includes(port)) throw new HttpError(422, `${label}: porta não permitida (use ${config.allowedPorts.join(' ou ')})`);
+  if (!SECURITY_MODES.includes(security)) throw new HttpError(422, `${label}: modo de segurança inválido`);
+
+  let addresses;
+  try {
+    addresses = net.isIP(host) ? [host] : (await lookup(host, { all: true })).map((a) => a.address);
+  } catch {
+    throw new HttpError(422, `${label}: host não resolve no DNS`);
+  }
+  if (addresses.length === 0) throw new HttpError(422, `${label}: host não resolve no DNS`);
+  if (!config.allowPrivateHosts && addresses.some(isPrivateAddress)) {
+    throw new HttpError(422, `${label}: host aponta para rede privada/reservada`);
+  }
+  return { host, port, security, ip: addresses[0] }; // ip is pinned so DNS cannot change after validation
+}
+
+function validateAccounts(rows, config) {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > config.maxAccounts) {
+    throw new HttpError(422, `Informe de 1 a ${config.maxAccounts} contas`);
+  }
+  return rows.map((row, i) => {
+    const account = {};
+    for (const field of ['src_user', 'src_pass', 'dst_user', 'dst_pass']) {
+      const value = row && typeof row[field] === 'string' ? row[field] : '';
+      // eslint-disable-next-line no-control-regex
+      if (!value || value.length > MAX_FIELD || /[\u0000-\u001f]/.test(value)) {
+        throw new HttpError(422, `Conta ${i + 1}: campo ${field} inválido`);
+      }
+      account[field] = value;
+    }
+    return account;
+  });
+}
+
+function validateOptions(input) {
+  const raw = input && typeof input === 'object' ? input : {};
+  const exclude = String(raw.exclude || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && s.length <= 200);
+  const maxSize = Number.parseInt(raw.maxSizeMb, 10);
+  return {
+    verifyCert: raw.verifyCert !== false,
+    dryRun: raw.dryRun === true,
+    exclude: exclude.slice(0, MAX_EXCLUDES),
+    maxSizeMb: Number.isFinite(maxSize) ? Math.max(0, Math.min(MAX_SIZE_MB, maxSize)) : 0,
+  };
+}
+
+async function validateJobInput(input, config, lookup = dns.lookup) {
+  const body = input && typeof input === 'object' ? input : {};
+  const [src, dst] = await Promise.all([
+    validateEndpoint(body.src, 'Origem', config, lookup),
+    validateEndpoint(body.dst, 'Destino', config, lookup),
+  ]);
+  return { src, dst, options: validateOptions(body.options), accounts: validateAccounts(body.accounts, config) };
+}
+
+module.exports = { validateJobInput, isPrivateAddress };

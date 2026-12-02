@@ -1,0 +1,259 @@
+'use strict';
+
+const { ImapFlow } = require('imapflow');
+const { detectPrefix, planFolders, messageKey } = require('./folders');
+
+const MAX_RETRIES = 3;
+const MB = 1024 * 1024;
+
+class StopRequested extends Error {
+  constructor() {
+    super('stopped');
+    this.name = 'StopRequested';
+  }
+}
+
+function defaultClientFactory(endpoint, auth, options) {
+  const client = new ImapFlow({
+    host: endpoint.ip || endpoint.host,
+    port: endpoint.port,
+    secure: endpoint.security === 'ssl',
+    doSTARTTLS: { starttls: true, none: false }[endpoint.security],
+    auth: { user: auth.user, pass: auth.pass },
+    logger: false,
+    tls: { servername: endpoint.host, rejectUnauthorized: options.verifyCert },
+    connectionTimeout: 30000,
+    greetingTimeout: 30000,
+    socketTimeout: 300000,
+  });
+  client.on('error', () => {}); // failures surface through the rejected command
+  return client;
+}
+
+/** True when the server answered NO/BAD (message-level problem) instead of the link failing. */
+function isServerRefusal(err) {
+  return Boolean(err && (err.responseStatus === 'NO' || err.responseStatus === 'BAD' || err.serverResponseCode));
+}
+
+function describeError(err) {
+  return `${err.name || 'Error'}: ${err.responseText || err.message}`;
+}
+
+class Migration {
+  constructor({ job, reporter, signal, clientFactory = defaultClientFactory }) {
+    this.job = job;
+    this.rep = reporter;
+    this.signal = signal;
+    this.clientFactory = clientFactory;
+    this.opts = job.options;
+    this.src = null;
+    this.dst = null;
+    this.acc = null;
+  }
+
+  throwIfStopped() {
+    if (this.signal.aborted) throw new StopRequested();
+  }
+
+  async open(account) {
+    await this.close();
+    this.src = this.clientFactory(this.job.src, { user: account.src_user, pass: account.src_pass }, this.opts);
+    this.dst = this.clientFactory(this.job.dst, { user: account.dst_user, pass: account.dst_pass }, this.opts);
+    await this.src.connect();
+    await this.dst.connect();
+  }
+
+  async close() {
+    const clients = [this.src, this.dst].filter(Boolean);
+    this.src = this.dst = null;
+    await Promise.all(clients.map((c) => c.logout().catch(() => c.close())));
+  }
+
+  async runAccount(index) {
+    const account = this.job.accounts[index];
+    this.acc = this.rep.status.accounts[index];
+    this.acc.state = 'running';
+    this.rep.status.accountIndex = index + 1;
+    this.rep.log(`== Conta ${index + 1}/${this.job.accounts.length}: ${this.acc.label}`);
+    try {
+      await this.open(account);
+      await this.syncAll(account);
+      this.acc.state = this.acc.failed === 0 ? 'done' : 'done_with_errors';
+    } catch (err) {
+      if (err instanceof StopRequested) {
+        this.acc.state = 'stopped';
+        throw err;
+      }
+      this.acc.state = 'error';
+      this.acc.error = describeError(err);
+      this.rep.log(`ERRO conta: ${this.acc.error}`);
+    } finally {
+      await this.close();
+      this.rep.flush(true);
+    }
+  }
+
+  async syncAll(account) {
+    const srcList = await this.src.list();
+    const dstList = await this.dst.list();
+    const srcPrefix = detectPrefix(srcList, this.src.namespace && this.src.namespace.prefix);
+    const dstPrefix = detectPrefix(dstList, this.dst.namespace && this.dst.namespace.prefix);
+    const plan = planFolders(srcList, dstList, { srcPrefix, dstPrefix, exclude: this.opts.exclude });
+    const dstPaths = new Set(dstList.map((f) => f.path));
+    this.rep.status.folderTotal = plan.length;
+    for (const [n, folder] of plan.entries()) {
+      this.throwIfStopped();
+      this.rep.status.folderIndex = n + 1;
+      this.rep.status.folder = folder.src;
+      await this.syncWithRetry(account, folder, dstPaths);
+      this.rep.status.totals.folders += 1;
+    }
+  }
+
+  async syncWithRetry(account, folder, dstPaths) {
+    for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+      try {
+        await this.syncFolder(folder, dstPaths);
+        return;
+      } catch (err) {
+        if (err instanceof StopRequested || attempt === MAX_RETRIES) throw err;
+        this.rep.log(`Problema de conexão (${describeError(err)}), tentativa ${attempt}/${MAX_RETRIES}`);
+        await new Promise((resolve) => setTimeout(resolve, 2000 * attempt * (this.opts.retryDelayScale ?? 1)));
+        await this.open(account); // messages already copied are skipped on the next pass
+      }
+    }
+  }
+
+  async listSource(path) {
+    const lock = await this.src.getMailboxLock(path, { readOnly: true });
+    try {
+      const messages = [];
+      if (this.src.mailbox.exists > 0) {
+        for await (const msg of this.src.fetch('1:*', { uid: true, envelope: true, size: true })) {
+          messages.push({ uid: msg.uid, key: messageKey(msg.envelope), size: msg.size || 0 });
+        }
+      }
+      return messages;
+    } finally {
+      lock.release();
+    }
+  }
+
+  async listDestinationKeys(path) {
+    const lock = await this.dst.getMailboxLock(path, { readOnly: true });
+    try {
+      const keys = new Set();
+      if (this.dst.mailbox.exists > 0) {
+        for await (const msg of this.dst.fetch('1:*', { envelope: true })) keys.add(messageKey(msg.envelope));
+      }
+      return keys;
+    } finally {
+      lock.release();
+    }
+  }
+
+  async ensureFolder(path, dstPaths) {
+    if (dstPaths.has(path) || this.opts.dryRun) return;
+    try {
+      await this.dst.mailboxCreate(path);
+    } catch (err) {
+      if (err.serverResponseCode !== 'ALREADYEXISTS') this.rep.log(`Aviso: CREATE ${path} falhou (${describeError(err)})`);
+    }
+    await this.dst.mailboxSubscribe(path).catch(() => {});
+    dstPaths.add(path);
+  }
+
+  selectPending(messages, dstKeys, folderName) {
+    const maxBytes = (this.opts.maxSizeMb || 0) * MB;
+    const totals = this.rep.status.totals;
+    const pending = [];
+    for (const m of messages) {
+      if (dstKeys.has(m.key)) {
+        this.acc.skipped += 1;
+        totals.skipped += 1;
+      } else if (maxBytes && m.size > maxBytes) {
+        this.acc.skipped += 1;
+        totals.skipped += 1;
+        this.rep.log(`${folderName}: uid ${m.uid} ignorado (grande demais: ${m.size} bytes)`);
+      } else {
+        pending.push(m);
+      }
+    }
+    return pending;
+  }
+
+  async syncFolder({ src, dst }, dstPaths) {
+    const messages = await this.listSource(src);
+    this.rep.status.msgsDone = 0;
+    this.rep.status.msgsTotal = messages.length;
+    if (messages.length === 0) {
+      this.rep.log(`${src}: vazia`);
+      return;
+    }
+    await this.ensureFolder(dst, dstPaths);
+    const dstKeys = dstPaths.has(dst) ? await this.listDestinationKeys(dst) : new Set();
+    const pending = this.selectPending(messages, dstKeys, src);
+    this.rep.log(`${src} -> ${dst}: ${messages.length} no total, ${pending.length} a copiar`);
+    this.rep.status.msgsTotal = pending.length;
+    await this.copyAll(src, dst, pending, dstKeys);
+  }
+
+  async copyAll(srcPath, dstPath, pending, dstKeys) {
+    const lock = await this.src.getMailboxLock(srcPath, { readOnly: true });
+    try {
+      for (const msg of pending) {
+        this.throwIfStopped();
+        await this.copyMessage(msg, srcPath, dstPath);
+        dstKeys.add(msg.key);
+        this.rep.status.msgsDone += 1;
+        this.rep.flush();
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  async copyMessage(msg, srcPath, dstPath) {
+    const totals = this.rep.status.totals;
+    try {
+      const full = await this.src.fetchOne(String(msg.uid), { source: true, flags: true, internalDate: true }, { uid: true });
+      if (!full || !full.source) throw Object.assign(new Error('mensagem não encontrada na origem'), { serverResponseCode: 'NONEXISTENT' });
+      if (!this.opts.dryRun) {
+        const flags = [...(full.flags || [])].filter((f) => f !== '\\Recent');
+        const result = await this.dst.append(dstPath, full.source, flags, full.internalDate);
+        if (!result) throw Object.assign(new Error('APPEND recusado'), { serverResponseCode: 'REFUSED' });
+      }
+      this.acc.copied += 1;
+      this.acc.bytes += full.source.length;
+      totals.copied += 1;
+      totals.bytes += full.source.length;
+    } catch (err) {
+      if (!isServerRefusal(err)) throw err;
+      this.acc.failed += 1;
+      totals.failed += 1;
+      this.rep.log(`${srcPath}: uid ${msg.uid} falhou: ${describeError(err)}`);
+    }
+  }
+}
+
+/** Runs every account of the job; resolves to the final job state. */
+async function runMigration({ job, reporter, signal, clientFactory }) {
+  const migration = new Migration({ job, reporter, signal, clientFactory });
+  reporter.log(`Job iniciado${job.options.dryRun ? ' (SIMULAÇÃO)' : ''}`);
+  try {
+    for (let i = 0; i < job.accounts.length; i += 1) {
+      migration.throwIfStopped();
+      await migration.runAccount(i);
+    }
+  } catch (err) {
+    if (err instanceof StopRequested) {
+      reporter.log('Parado pelo usuário');
+      return 'stopped';
+    }
+    throw err;
+  }
+  const problem = reporter.status.accounts.some((a) => ['error', 'done_with_errors'].includes(a.state));
+  return problem ? 'done_with_errors' : 'done';
+}
+
+module.exports = { runMigration, defaultClientFactory, StopRequested };

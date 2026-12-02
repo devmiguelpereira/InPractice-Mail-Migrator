@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>MailMigrate</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section id="login" class="card narrow" hidden>
+    <h1>MailMigrate</h1>
+    <p class="mute">Migração de e-mails entre servidores IMAP.</p>
+    <form id="loginForm" autocomplete="off">
+      <label for="password">Senha de acesso</label>
+      <input id="password" type="password" required>
+      <p id="loginError" class="err"></p>
+      <button class="primary" type="submit">Entrar</button>
+    </form>
+  </section>
+
+  <section id="app" hidden>
+    <header><h1>MailMigrate</h1><button id="logout" type="button">Sair</button></header>
+
+    <form id="form" class="card" autocomplete="off">
+      <h2>Nova migração</h2>
+      <div class="grid">
+        <fieldset id="src">
+          <h2>Origem (servidor antigo)</h2>
+          <label>Host IMAP</label><input data-k="host" placeholder="imap.antigo.com" required>
+          <div class="grid">
+            <div><label>Segurança</label>
+              <select data-k="security">
+                <option value="ssl">SSL/TLS (993)</option>
+                <option value="starttls">STARTTLS (143)</option>
+                <option value="none">Nenhuma (143)</option>
+              </select></div>
+            <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+          </div>
+        </fieldset>
+        <fieldset id="dst">
+          <h2>Destino (servidor novo)</h2>
+          <label>Host IMAP</label><input data-k="host" placeholder="mail.seudominio.com" required>
+          <div class="grid">
+            <div><label>Segurança</label>
+              <select data-k="security">
+                <option value="ssl">SSL/TLS (993)</option>
+                <option value="starttls">STARTTLS (143)</option>
+                <option value="none">Nenhuma (143)</option>
+              </select></div>
+            <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+          </div>
+        </fieldset>
+      </div>
+
+      <h2 class="gap">Contas</h2>
+      <div id="accounts"></div>
+      <button type="button" id="addRow">+ Adicionar conta</button>
+
+      <h2 class="gap">Opções</h2>
+      <div class="inline">
+        <label><input type="checkbox" id="verify" checked> Verificar certificados SSL</label>
+        <label><input type="checkbox" id="dry"> Simulação (não grava nada)</label>
+        <label>Tamanho máx. por e-mail (MB, 0 = sem limite)
+          <input id="maxsize" type="number" min="0" max="500" value="0" class="short"></label>
+      </div>
+      <label class="gap">Pastas a ignorar (uma por linha, aceita *)</label>
+      <textarea id="exclude" rows="2" placeholder="Spam&#10;Trash"></textarea>
+      <p id="formError" class="err"></p>
+      <button class="primary" type="submit">Iniciar migração</button>
+      <span class="mute">Pode ser repetida: e-mails já existentes no destino são ignorados.</span>
+    </form>
+
+    <div class="card"><h2>Migrações</h2><div id="jobs" class="mute">Carregando…</div></div>
+  </section>
+</main>
+<script src="client.js"></script>
+</body>
+</html>

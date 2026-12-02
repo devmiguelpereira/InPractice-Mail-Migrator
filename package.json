@@ -1,0 +1,19 @@
+{
+  "name": "mailmigrate-node",
+  "version": "1.0.0",
+  "description": "Migrador de e-mails IMAP -> IMAP (estilo imapsync) em Node.js",
+  "main": "app.js",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node app.js",
+    "test": "node --test \"test/*.test.js\"",
+    "hash": "node scripts/hash.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "imapflow": "2.12.2"
+  }
+}
