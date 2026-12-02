@@ -56,6 +56,7 @@ Para gerar o hash no próprio servidor: no topo da página da aplicação o cPan
   `INBOX.` (Dovecot/cPanel).
 - **Gmail como origem:** as pastas de sistema de `[Gmail]/…` são mapeadas para o papel equivalente no destino;
   "Todo o correio", "Com estrela" e "Importante" são ignoradas porque duplicariam mensagens.
+- Enquanto grava uma mensagem no destino já descarrega a seguinte da origem (até 25 MB cada, para limitar a memória).
 - Se uma pasta falhar (3 tentativas), o erro fica no log, conta como falha e **as restantes pastas continuam**.
   Erros de uma mensagem (ex.: quota cheia) contam como "falha" e o job segue.
 - **Verificação pós-migração:** depois de copiar cada pasta (fora da Simulação) volta a ler o destino e confirma que cada

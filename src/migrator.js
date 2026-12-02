@@ -6,6 +6,7 @@ const { compareFolder } = require('./verify');
 
 const MAX_RETRIES = 3;
 const MB = 1024 * 1024;
+const PREFETCH_MAX_BYTES = 25 * MB; // larger messages are fetched on demand to keep memory bounded
 
 class StopRequested extends Error {
   constructor() {
@@ -238,16 +239,33 @@ class Migration {
 
   async copyAll(srcPath, dstPath, pending) {
     const lock = await this.src.getMailboxLock(srcPath, { readOnly: true });
+    let upcoming = this.prefetch(pending[0]);
     try {
-      for (const msg of pending) {
+      for (let i = 0; i < pending.length; i += 1) {
         this.throwIfStopped();
-        await this.copyMessage(msg, srcPath, dstPath);
+        const fetched = upcoming;
+        upcoming = this.prefetch(pending[i + 1]); // download the next one while this one is being appended
+        await this.copyMessage(pending[i], srcPath, dstPath, fetched);
         this.rep.status.msgsDone += 1;
         this.rep.flush();
       }
     } finally {
+      // never release the mailbox lock with a download still in flight on it
+      if (upcoming) await upcoming.catch(() => {});
       lock.release();
     }
+  }
+
+  fetchFull(msg) {
+    return this.src.fetchOne(String(msg.uid), { source: true, flags: true, internalDate: true }, { uid: true });
+  }
+
+  /** Starts the download early. Source and destination are separate connections, so the two overlap. */
+  prefetch(msg) {
+    if (!msg || this.opts.dryRun || msg.size > PREFETCH_MAX_BYTES) return null;
+    const promise = this.fetchFull(msg);
+    promise.catch(() => {}); // a failure surfaces when the message is actually processed
+    return promise;
   }
 
   countCopied(bytes) {
@@ -258,13 +276,13 @@ class Migration {
     totals.bytes += bytes;
   }
 
-  async copyMessage(msg, srcPath, dstPath) {
+  async copyMessage(msg, srcPath, dstPath, fetched = null) {
     if (this.opts.dryRun) {
       this.countCopied(msg.size); // the listing already gave the size: a dry run downloads nothing
       return;
     }
     try {
-      const full = await this.src.fetchOne(String(msg.uid), { source: true, flags: true, internalDate: true }, { uid: true });
+      const full = await (fetched || this.fetchFull(msg));
       if (!full || !full.source) throw Object.assign(new Error('mensagem não encontrada na origem'), { serverResponseCode: 'NONEXISTENT' });
       const flags = [...(full.flags || [])].filter((f) => f !== '\\Recent');
       const result = await this.dst.append(dstPath, full.source, flags, full.internalDate);

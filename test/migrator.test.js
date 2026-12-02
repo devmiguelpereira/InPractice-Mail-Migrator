@@ -272,3 +272,32 @@ test('a dry run downloads no message bodies and still reports the volume', async
   assert.equal(status.totals.failed, 0);
   assert.ok(status.totals.bytes > 0);
 });
+
+test('the next message is downloaded while the current one is still being appended', async () => {
+  const servers = buildServers();
+  const events = [];
+  const client = factoryFor({ 'src.test': servers.src, 'dst.test': servers.dst });
+  const traced = (ep, auth, opts) => {
+    const c = client(ep, auth, opts);
+    if (ep.host === 'src.test') {
+      const original = c.fetchOne.bind(c);
+      c.fetchOne = async (uid, ...rest) => { events.push(`fetch:${uid}`); return original(uid, ...rest); };
+    } else {
+      const original = c.append.bind(c);
+      c.append = async (...args) => {
+        events.push('append:start');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const result = await original(...args);
+        events.push('append:end');
+        return result;
+      };
+    }
+    return c;
+  };
+  const { final, status } = await runWith(makeJob(), traced);
+  assert.equal(final, 'done');
+  assert.equal(status.totals.copied, 5);
+  assert.equal(servers.dst.subjects('INBOX').length, 3); // no duplicates, nothing lost
+  // INBOX has two pending messages (uids 2 and 3): uid 3 must be requested before the first append ends
+  assert.ok(events.indexOf('fetch:3') < events.indexOf('append:end'), events.join(','));
+});
