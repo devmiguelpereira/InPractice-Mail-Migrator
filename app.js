@@ -1,10 +1,14 @@
 'use strict';
 
 // Entry point (also the "Application startup file" in cPanel -> Setup Node.js App).
+const path = require('node:path');
+const pkg = require('./package.json');
 const { loadConfig } = require('./src/config');
 const { JobStore } = require('./src/store');
 const { JobManager } = require('./src/runner');
 const { createServer } = require('./src/server');
+const { AppLog } = require('./src/applog');
+const { startMetrics } = require('./src/metrics');
 
 const config = loadConfig();
 if (!config.passwordHash) {
@@ -12,9 +16,35 @@ if (!config.passwordHash) {
   process.exit(1);
 }
 
+const MB = 1024 * 1024;
+const appLog = new AppLog({
+  dir: path.join(config.dataDir, 'logs'),
+  level: config.logLevel,
+  retentionDays: config.logRetentionDays,
+  maxBytesPerDay: config.logMaxMbPerDay * MB,
+});
+
 const store = new JobStore(config);
-const manager = new JobManager({ store, config });
-const server = createServer({ config, store, manager });
+const manager = new JobManager({ store, config, appLog });
+const server = createServer({ config, store, manager, appLog });
+const metrics = startMetrics({ appLog, manager });
+
+appLog.info('app.start', {
+  version: pkg.version, node: process.version, pid: process.pid, port: config.port, basePath: Boolean(config.basePath),
+  trustProxy: config.trustProxy, maxConcurrentJobs: config.maxConcurrentJobs, credentialsTtlHours: config.credentialsTtlHours,
+});
+
+// A crash must leave a trace in the log before the process exits (the host restarts it).
+process.on('uncaughtException', (err) => {
+  appLog.error('process.uncaught', { err });
+  process.stderr.write(`mailmigrate: ${err.stack || err}\n`);
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  appLog.error('process.unhandled_rejection', { err: reason instanceof Error ? reason : new Error(String(reason)) });
+  process.stderr.write(`mailmigrate: ${reason && reason.stack ? reason.stack : reason}\n`);
+  process.exit(1);
+});
 
 const HOUR_MS = 3600 * 1000;
 manager.sweepCredentials(); // expire first, so jobs past the retention period are not resumed
@@ -27,11 +57,14 @@ server.listen(config.port, config.host, () => {
   process.stderr.write(`mailmigrate: a escutar em ${config.host}:${config.port}${config.basePath || ''}\n`);
 });
 
-async function shutdown() {
+async function shutdown(signal) {
+  appLog.info('app.shutdown', { signal, liveJobs: manager.live.size });
   server.close();
   await manager.stopAll(); // jobs are marked "stopped" and can be resumed after restart
+  metrics.sample(); // a last sample so the log ends with the final memory state
+  metrics.stop();
   process.exit(0);
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

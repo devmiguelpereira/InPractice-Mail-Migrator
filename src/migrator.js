@@ -3,8 +3,11 @@
 const { ImapFlow } = require('imapflow');
 const { detectPrefix, planFolders, messageKey } = require('./folders');
 const { compareFolder } = require('./verify');
+const { NOOP_LOG, errorClass, hashId } = require('./applog');
 
 const MAX_RETRIES = 3;
+const MAX_LOGGED_REASONS = 5;
+const REASON_KEY_LENGTH = 100;
 const MB = 1024 * 1024;
 const PREFETCH_MAX_BYTES = 25 * MB; // larger messages are fetched on demand to keep memory bounded
 
@@ -42,11 +45,14 @@ function describeError(err) {
 }
 
 class Migration {
-  constructor({ job, reporter, signal, clientFactory = defaultClientFactory }) {
+  constructor({ job, reporter, signal, clientFactory = defaultClientFactory, appLog = NOOP_LOG, jobId = '' }) {
     this.job = job;
     this.rep = reporter;
     this.signal = signal;
     this.clientFactory = clientFactory;
+    this.appLog = appLog;
+    this.jobId = jobId;
+    this.reasons = new Map(); // why messages were refused in the current account: reason -> count
     this.opts = job.options;
     this.src = null;
     this.dst = null;
@@ -83,6 +89,8 @@ class Migration {
     this.acc.state = 'running';
     this.rep.status.accountIndex = index + 1;
     this.rep.log(`== Conta ${index + 1}/${this.job.accounts.length}: ${this.acc.label}`);
+    const startedAt = Date.now();
+    this.reasons = new Map();
     try {
       await this.open(account);
       await this.syncAll(account);
@@ -95,10 +103,22 @@ class Migration {
       this.acc.state = 'error';
       this.acc.error = describeError(err);
       this.rep.log(`ERRO conta: ${this.acc.error}`);
+      this.appLog.error('account.error', { jobId: this.jobId, index: index + 1, err });
     } finally {
       await this.close();
       this.rep.flush(true);
+      this.logAccount(index, startedAt);
     }
+  }
+
+  /** Per-account outcome with the top refusal reasons, so recurring causes show up without reading the job log. */
+  logAccount(index, startedAt) {
+    const reasons = [...this.reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_LOGGED_REASONS)
+      .map(([reason, count]) => ({ reason, count }));
+    const { state, copied, skipped, failed, missing, bytes } = this.acc;
+    this.appLog.info('account.finished', {
+      jobId: this.jobId, index: index + 1, state, durationMs: Date.now() - startedAt, copied, skipped, failed, missing, bytes, reasons,
+    });
   }
 
   async syncAll(account) {
@@ -128,6 +148,7 @@ class Migration {
       this.rep.status.totals.failed += 1;
       this.rep.log(`ERRO pasta ${folder.src}: ${describeError(err)} (continuando com as restantes)`);
       this.rep.fail({ account: this.acc.label, folder: folder.src, reason: describeError(err) });
+      this.appLog.error('folder.failed', { jobId: this.jobId, folderId: hashId(folder.src), err });
       await this.open(account); // the link may be dead after the last attempt
     }
   }
@@ -140,6 +161,9 @@ class Migration {
       } catch (err) {
         if (err instanceof StopRequested || attempt === MAX_RETRIES) throw err;
         this.rep.log(`Problema de ligação (${describeError(err)}), tentativa ${attempt}/${MAX_RETRIES}`);
+        this.appLog.warn('folder.retry', {
+          jobId: this.jobId, folderId: hashId(folder.src), attempt, errorClass: errorClass(err), code: err.code, srcHost: this.job.src.host, dstHost: this.job.dst.host,
+        });
         await new Promise((resolve) => setTimeout(resolve, 2000 * attempt * (this.opts.retryDelayScale ?? 1)));
         await this.open(account); // messages already copied are skipped on the next pass
       }
@@ -226,6 +250,7 @@ class Migration {
 
   async syncFolder({ src, dst }, dstPaths) {
     this.folderFailed = 0;
+    const startedAt = Date.now();
     const messages = await this.listSource(src);
     this.rep.status.msgsDone = 0;
     this.rep.status.msgsTotal = messages.length;
@@ -239,7 +264,17 @@ class Migration {
     this.rep.log(`${src} -> ${dst}: ${messages.length} no total, ${pending.length} a copiar`);
     this.rep.status.msgsTotal = pending.length;
     await this.copyAll(src, dst, pending);
-    if (!this.opts.dryRun) await this.verifyFolder(src, dst, messages);
+    const verification = this.opts.dryRun ? null : await this.verifyFolder(src, dst, messages);
+    this.appLog.info('folder.synced', {
+      jobId: this.jobId,
+      folderId: hashId(src), // the name itself stays out of the application log
+      listed: messages.length,
+      pending: pending.length,
+      durationMs: Date.now() - startedAt,
+      refused: this.folderFailed,
+      unexplained: verification ? verification.unexplained : null,
+      tooLarge: verification ? verification.tooLarge : null,
+    });
   }
 
   /** Re-reads the destination and checks that every source message of the folder is there. */
@@ -255,6 +290,7 @@ class Migration {
     this.rep.log(`Verificação ${srcPath}: origem ${result.source}, destino ${result.destination}, `
       + `correspondem ${result.matched}, ignoradas por tamanho ${result.tooLarge}, `
       + `em falta ${result.missing} (${unexplained} sem erro registado)`);
+    return { ...result, unexplained };
   }
 
   async copyAll(srcPath, dstPath, pending) {
@@ -313,6 +349,8 @@ class Migration {
       this.acc.failed += 1;
       this.rep.status.totals.failed += 1;
       this.rep.log(`${srcPath}: uid ${msg.uid} falhou: ${describeError(err)}`);
+      const reason = describeError(err).slice(0, REASON_KEY_LENGTH);
+      this.reasons.set(reason, (this.reasons.get(reason) || 0) + 1);
       this.rep.fail({ account: this.acc.label, folder: srcPath, uid: msg.uid, reason: describeError(err) });
       this.folderFailed += 1;
     }
@@ -320,8 +358,8 @@ class Migration {
 }
 
 /** Runs every account of the job; resolves to the final job state. */
-async function runMigration({ job, reporter, signal, clientFactory }) {
-  const migration = new Migration({ job, reporter, signal, clientFactory });
+async function runMigration({ job, reporter, signal, clientFactory, appLog, jobId }) {
+  const migration = new Migration({ job, reporter, signal, clientFactory, appLog, jobId });
   reporter.log(`Job iniciado${job.options.dryRun ? ' (SIMULAÇÃO)' : ''}`);
   try {
     for (let i = 0; i < job.accounts.length; i += 1) {

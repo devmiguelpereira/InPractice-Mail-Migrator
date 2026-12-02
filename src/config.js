@@ -39,6 +39,9 @@ function loadConfig(env = process.env) {
     maxConcurrentJobs: Number(env.MAX_JOBS) || 2,
     staleSeconds: 90,
     credentialsTtlHours: Math.max(1, Number(env.CREDENTIALS_TTL_HOURS) || 24),
+    logLevel: ['debug', 'info', 'warn', 'error'].includes(env.LOG_LEVEL) ? env.LOG_LEVEL : 'info',
+    logRetentionDays: Math.max(1, Number(env.LOG_RETENTION_DAYS) || 14),
+    logMaxMbPerDay: Math.max(1, Number(env.LOG_MAX_MB_PER_DAY) || 20),
     sessionTtlMs: 8 * 3600 * 1000,
   });
 }

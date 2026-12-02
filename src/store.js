@@ -222,6 +222,28 @@ class JobStore {
     return path.join(this.dir(id), 'log.txt');
   }
 
+  /** Job settings safe to share for diagnostics: no user names, no passwords, no folder names. */
+  describe(id) {
+    const job = readJson(path.join(this.dir(id), 'job.json')) || {};
+    const options = job.options || {};
+    const endpoint = (e) => (e ? { host: e.host, port: e.port, security: e.security } : null);
+    return {
+      src: endpoint(job.src),
+      dst: endpoint(job.dst),
+      accountCount: (job.accounts || []).length,
+      options: {
+        verifyCert: options.verifyCert !== false,
+        dryRun: Boolean(options.dryRun),
+        keepCredentials: Boolean(options.keepCredentials),
+        maxSizeMb: options.maxSizeMb || 0,
+        excludeCount: (options.exclude || []).length,
+        folderRules: (options.folderMap || []).length,
+        since: options.since || null,
+        until: options.until || null,
+      },
+    };
+  }
+
   readFailures(id) {
     return readJsonLines(path.join(this.dir(id), 'failures.jsonl'));
   }

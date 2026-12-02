@@ -90,6 +90,8 @@ pre{background:var(--field);border:1px solid var(--line);border-radius:8px;paddi
 .actions{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
 .actions button,.actions .button{padding:6px 12px;font-size:13px}
 a.button{display:inline-block;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:500;text-decoration:none;transition:background .15s,border-color .15s}
+.header-actions{display:flex;gap:8px;align-items:center}
+.header-actions .button{padding:9px 16px}
 a.button:hover{border-color:var(--accent);background:var(--accent-soft)}
 
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

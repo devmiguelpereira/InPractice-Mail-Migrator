@@ -9,6 +9,22 @@ const el = (tag, props = {}, ...kids) => {
 
 let csrf = null;
 
+// Browser errors are sent to the server log (logged-in sessions only; the server rate-limits them).
+const reportedErrors = new Set();
+function reportClientError(payload) {
+  const key = `${payload.message}|${payload.line || ''}`;
+  if (!csrf || reportedErrors.has(key)) return;
+  reportedErrors.add(key);
+  api('POST', 'api/client-log', payload).catch(() => {});
+}
+window.addEventListener('error', (event) => reportClientError({
+  message: event.message, source: event.filename, line: event.lineno, col: event.colno, stack: event.error && event.error.stack,
+}));
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason || {};
+  reportClientError({ message: String(reason.message || reason), stack: reason.stack });
+});
+
 // Relative URLs keep the app working when it is served from a sub-path (e.g. /migrar/).
 async function api(method, url, body) {
   const res = await fetch(url, {

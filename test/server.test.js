@@ -11,6 +11,7 @@ const { JobStore } = require('../src/store');
 const { JobManager } = require('../src/runner');
 const { createServer } = require('../src/server');
 const { isPrivateAddress } = require('../src/validate');
+const { AppLog } = require('../src/applog');
 const { FakeServer, factoryFor } = require('./helpers/fake-imap');
 
 const PASSWORD = 'correct horse';
@@ -27,11 +28,12 @@ async function startApp({ allowPrivate = true, trustProxy = false } = {}) {
   const dst = new FakeServer({ user: 'c', pass: 'd' }).addFolder('INBOX');
   const store = new JobStore(config);
   const clientFactory = factoryFor({ '127.0.0.1': src, '127.0.0.2': dst });
-  const manager = new JobManager({ store, config, clientFactory });
-  const server = createServer({ config, store, manager });
+  const appLog = new AppLog({ dir: path.join(dataDir, 'logs') });
+  const manager = new JobManager({ store, config, clientFactory, appLog });
+  const server = createServer({ config, store, manager, appLog });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base_ = `http://127.0.0.1:${server.address().port}`;
-  return { base: base_, server, manager, src, dst, close: () => new Promise((r) => server.close(r)) };
+  return { base: base_, server, manager, src, dst, appLog, close: () => new Promise((r) => server.close(r)) };
 }
 
 async function call(app, method, url, { body, cookie, csrf } = {}) {
@@ -217,5 +219,46 @@ test('the report and the full log download as attachments and need a session', a
     assert.match(res.headers.get('content-disposition'), /attachment/);
   }
   assert.equal((await fetch(`${app.base}/api/jobs/${json.id}/report`)).status, 401);
+  await app.close();
+});
+
+test('the diagnostics download needs a session and is a valid NDJSON attachment', async () => {
+  const app = await startApp();
+  assert.equal((await fetch(`${app.base}/api/diagnostics`)).status, 401);
+  const session = await login(app);
+  const res = await fetch(`${app.base}/api/diagnostics?days=3`, { headers: { Cookie: session.cookie } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-disposition'), /attachment; filename="diagnostico-\d{8}-\d{4}\.jsonl"/);
+  const records = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(records[0].type, 'meta');
+  assert.equal(records[0].windowDays, 3);
+  await app.close();
+});
+
+test('failed logins and bad requests are logged with masked IPs and normalised routes', async () => {
+  const app = await startApp();
+  await call(app, 'POST', '/api/login', { body: { password: 'wrong' } });
+  const session = await login(app);
+  await call(app, 'GET', '/api/jobs/aaaaaaaaaaaaaaaa', session); // unknown job -> 404
+  const logged = app.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const failed = logged.find((e) => e.event === 'auth.failed');
+  assert.equal(failed.ip, '127.0.0.x');
+  assert.ok(logged.some((e) => e.event === 'auth.login'));
+  const notFound = logged.find((e) => e.event === 'http.request' && e.status === 404);
+  assert.equal(notFound.route, '/api/jobs/:id');
+  assert.equal(JSON.stringify(logged).includes('wrong'), false); // the attempted password is never recorded
+  await app.close();
+});
+
+test('browser errors are logged for a session and rate limited', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  assert.equal((await call(app, 'POST', '/api/client-log', { body: { message: 'x' } })).res.status, 401);
+  for (let i = 0; i < 25; i += 1) {
+    await call(app, 'POST', '/api/client-log', { ...session, body: { message: `TypeError ${i}`, source: 'client.js', line: i, stack: 'at f' } });
+  }
+  const errors = app.appLog.readRecent().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'client.error');
+  assert.equal(errors.length, 20);
+  assert.equal(errors[0].message, 'TypeError 0');
   await app.close();
 });

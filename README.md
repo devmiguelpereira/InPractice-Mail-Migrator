@@ -31,6 +31,9 @@ npm test                                    # node:test, sem dependências extra
    | `TRUST_PROXY` | `1` (o Passenger fica à frente; vale para o IP do login e para o cookie Secure) |
    | `BASE_PATH` | só se a URL for um subcaminho, ex.: `/migrar` |
    | `CREDENTIALS_TTL_HOURS` | opcional, por omissão `24`: horas durante as quais as credenciais cifradas de um job parado ou terminado ficam guardadas |
+   | `LOG_LEVEL` | opcional, por omissão `info` (`debug`, `info`, `warn`, `error`): nível do log da aplicação |
+   | `LOG_RETENTION_DAYS` | opcional, por omissão `14`: dias de log guardados |
+   | `LOG_MAX_MB_PER_DAY` | opcional, por omissão `20`: tamanho máximo do log de cada dia |
 
 4. Clique em **Run NPM Install** e depois **Start/Restart App**.
 5. Abra o URL, entre com a palavra-passe e faça primeiro uma **Simulação** com uma conta de teste.
@@ -84,6 +87,26 @@ Se a aplicação reiniciar (deploy, limites do CloudLinux, Passenger), os jobs i
 ao arrancar, desde que ainda tenham credenciais guardadas. Um job parado com o botão **Parar** não é retomado
 automaticamente. Um job só é retomado depois de deixar de ser atualizado há mais de 90 s, para não correr em
 duplicado se existir outra instância viva.
+
+## Diagnóstico e logs
+A aplicação escreve um log próprio em `DATA_DIR/logs/app-AAAA-MM-DD.jsonl` (uma linha JSON por evento, rotação
+diária, ficheiros `0600`). Serve para perceber, com dados, o que melhorar em produção.
+
+- **Regista:** arranques e encerramentos, quedas (com stack), pedidos lentos ou com erro, logins (ok, falhado,
+  bloqueado), ciclo de vida dos jobs (início, retoma automática, fim, mensagens e MB por minuto), cada pasta
+  (duração, tamanho, recusas, verificação), reconexões por causa, contas que falham, erros do navegador, e a
+  cada minuto (15 min em repouso) memória, carga e atraso do event loop.
+- **Nunca regista:** palavras-passe, tokens, cookies nem o conteúdo das mensagens. Emails ficam mascarados
+  (`a***@dominio`), IPs truncados (`203.0.113.x`), nomes de pastas só como *hash* e os caminhos do servidor ocultos.
+  As mensagens de erro de servidores remotos podem, ainda assim, citar nomes de pastas: reveja o ficheiro antes de
+  o partilhar fora da equipa.
+- **Botão "Diagnóstico"** (cabeçalho): descarrega `diagnostico-AAAAMMDD-HHMM.jsonl` com o ambiente, o resumo dos
+  50 jobs mais recentes (contas mascaradas, totais, verificação, motivos de recusa) e o log dos últimos 14 dias.
+- **Análise:** `npm run analyze -- diagnostico-XXXX.jsonl` resume o período e lista as melhorias que a evidência
+  indica (quedas, memória, event loop, reconexões, recusas, faltas na verificação, segurança do login, erros do
+  navegador…), por ordem de gravidade. Também pode enviar o ficheiro para análise.
+- **Quando descarregar:** depois das primeiras migrações a sério, depois de qualquer queda ou comportamento
+  estranho, e uma vez por semana enquanto a aplicação for nova.
 
 ## Segurança
 - Login com palavra-passe (scrypt), sessão `HttpOnly` + `SameSite=Strict`, token CSRF, verificação de Origin,

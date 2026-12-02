@@ -28,7 +28,10 @@
         <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
         <h1>InPractice Mail Migrator</h1>
       </div>
-      <button id="logout" type="button">Sair</button>
+      <div class="header-actions">
+        <a class="button" id="diagnostics" href="api/diagnostics?days=14" download title="Ficheiro com o ambiente, os jobs recentes e o log da aplicação (dados mascarados), para análise">Diagnóstico</a>
+        <button id="logout" type="button">Sair</button>
+      </div>
     </header>
 
     <form id="form" class="card" autocomplete="off">
