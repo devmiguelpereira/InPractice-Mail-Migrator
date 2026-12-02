@@ -45,6 +45,7 @@
               </select></div>
             <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
           </div>
+          <div class="test"><button type="button" data-test="src">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
         </fieldset>
         <fieldset id="dst">
           <h2>Destino (servidor novo)</h2>
@@ -58,12 +59,19 @@
               </select></div>
             <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
           </div>
+          <div class="test"><button type="button" data-test="dst">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
         </fieldset>
       </div>
 
       <h2 class="gap">Contas</h2>
       <div id="accounts"></div>
-      <button type="button" id="addRow">+ Adicionar conta</button>
+      <div class="inline">
+        <button type="button" id="addRow">+ Adicionar conta</button>
+        <button type="button" id="importCsv">Importar CSV</button>
+        <input type="file" id="csvFile" accept=".csv,.txt,text/csv,text/plain" hidden>
+      </div>
+      <p class="mute">CSV com as colunas <code>src_user, src_pass, dst_user, dst_pass</code> (separador , ou ;). Use aspas se a senha tiver separadores. "Testar ligação" usa a primeira conta.</p>
+      <p id="csvMsg" class="err" role="status"></p>
 
       <h2 class="gap">Opções</h2>
       <div class="inline">
@@ -82,6 +90,7 @@
     <div class="card"><h2>Migrações</h2><div id="jobs" class="mute">Carregando…</div></div>
   </section>
 </main>
+<script src="csv.js"></script>
 <script src="client.js"></script>
 </body>
 </html>

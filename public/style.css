@@ -62,6 +62,11 @@ button.primary:hover{background:var(--accent-hover);border-color:var(--accent-ho
 button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad);background:transparent}
 .narrow button.primary{width:100%;margin-top:6px}
 
+.test{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+.test button{padding:6px 12px;font-size:13px}
+.test-result.ok{color:var(--ok)}.test-result.err{color:var(--bad)}
+code{font:12px ui-monospace,Consolas,monospace;background:var(--field);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+
 /* progress and state */
 .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0}
 .bar>i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--brand-blue),var(--brand-green))}

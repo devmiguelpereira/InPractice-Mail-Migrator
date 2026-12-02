@@ -89,4 +89,24 @@ async function validateJobInput(input, config, lookup = dns.lookup) {
   return { src, dst, options: validateOptions(body.options), accounts: validateAccounts(body.accounts, config) };
 }
 
-module.exports = { validateJobInput, isPrivateAddress };
+function validateCredential(value, label) {
+  // eslint-disable-next-line no-control-regex
+  if (typeof value !== 'string' || !value || value.length > MAX_FIELD || /[\u0000-\u001f]/.test(value)) {
+    throw new HttpError(422, `${label} inválido`);
+  }
+  return value;
+}
+
+/** Input of the "test connection" action: one endpoint plus one pair of credentials. */
+async function validateTestInput(input, config, lookup = dns.lookup) {
+  const body = input && typeof input === 'object' ? input : {};
+  const endpoint = await validateEndpoint(body.endpoint, 'Servidor', config, lookup, body.allowInsecure === true);
+  return {
+    endpoint,
+    user: validateCredential(body.user, 'Utilizador'),
+    pass: validateCredential(body.pass, 'Senha'),
+    verifyCert: body.verifyCert !== false,
+  };
+}
+
+module.exports = { validateJobInput, validateTestInput, isPrivateAddress };

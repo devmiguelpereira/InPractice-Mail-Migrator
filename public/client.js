@@ -60,14 +60,15 @@ $('#logout').onclick = async () => {
 
 // ---------------------------------------------------------------- form
 const FIELDS = ['src_user', 'src_pass', 'dst_user', 'dst_pass'];
+const INSECURE_WARNING = 'ATENÇÃO: sem TLS, as senhas e o correio viajam em claro pela rede. Continuar mesmo assim?';
 const PLACEHOLDERS = {
   src_user: 'usuário origem', src_pass: 'senha origem', dst_user: 'usuário destino', dst_pass: 'senha destino',
 };
 
-function addRow() {
+function addRow(values = {}) {
   const row = el('div', { className: 'row' });
   FIELDS.forEach((field) => row.append(el('input', {
-    name: field, placeholder: PLACEHOLDERS[field], required: true, autocomplete: 'off',
+    name: field, value: values[field] || '', placeholder: PLACEHOLDERS[field], required: true, autocomplete: 'off',
     type: field.endsWith('pass') ? 'password' : 'text',
   })));
   row.append(el('button', {
@@ -90,8 +91,76 @@ function endpoint(id) {
   };
 });
 
-$('#addRow').onclick = addRow;
+$('#addRow').onclick = () => addRow();
 addRow();
+
+// ---------------------------------------------------------------- CSV import
+const MAX_CSV_BYTES = 1024 * 1024;
+const MAX_CSV_ERRORS_SHOWN = 5;
+
+const isBlankRow = (row) => [...row.querySelectorAll('input')].every((input) => !input.value);
+
+function showCsvMessage(text, isError) {
+  const box = $('#csvMsg');
+  box.textContent = text;
+  box.className = isError ? 'err' : 'mute';
+}
+
+function summariseCsvErrors(errors) {
+  const shown = errors.slice(0, MAX_CSV_ERRORS_SHOWN).join(' · ');
+  return errors.length > MAX_CSV_ERRORS_SHOWN ? `${shown} · (+${errors.length - MAX_CSV_ERRORS_SHOWN} linhas)` : shown;
+}
+
+$('#importCsv').onclick = () => $('#csvFile').click();
+$('#csvFile').onchange = async (event) => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  showCsvMessage('', false);
+  if (!file) return;
+  if (file.size > MAX_CSV_BYTES) {
+    showCsvMessage('Ficheiro demasiado grande (máximo 1 MB)', true);
+    return;
+  }
+  const { accounts, errors } = window.csvImport.parseAccountsCsv(await file.text());
+  if (accounts.length > 0) {
+    [...$('#accounts').children].filter(isBlankRow).forEach((row) => row.remove());
+    accounts.forEach((account) => addRow(account));
+  }
+  const imported = accounts.length > 0 ? `${accounts.length} conta(s) importada(s). ` : '';
+  showCsvMessage(imported + summariseCsvErrors(errors), errors.length > 0);
+};
+
+// ---------------------------------------------------------------- connection test
+async function testEndpoint(side, button) {
+  const out = button.parentElement.querySelector('.test-result');
+  const setResult = (text, state) => { out.textContent = text; out.className = `test-result ${state}`; };
+  const first = $('#accounts').children[0];
+  const user = first ? first.querySelector(`[name=${side}_user]`).value : '';
+  const pass = first ? first.querySelector(`[name=${side}_pass]`).value : '';
+  if (!user || !pass) {
+    setResult('Preencha primeiro o utilizador e a senha da primeira conta', 'err');
+    return;
+  }
+  const target = endpoint(side);
+  const insecure = target.security === 'none';
+  if (insecure && !window.confirm(INSECURE_WARNING)) return;
+  button.disabled = true;
+  setResult('A testar…', 'mute');
+  try {
+    const { folders } = await api('POST', 'api/test-connection', {
+      endpoint: target, user, pass, verifyCert: $('#verify').checked, allowInsecure: insecure,
+    });
+    setResult(`Ligação OK · ${folders} pastas`, 'ok');
+  } catch (err) {
+    setResult(err.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.querySelectorAll('[data-test]').forEach((button) => {
+  button.onclick = () => testEndpoint(button.dataset.test, button);
+});
 
 $('#form').onsubmit = async (event) => {
   event.preventDefault();
@@ -102,7 +171,7 @@ $('#form').onsubmit = async (event) => {
   const src = endpoint('src');
   const dst = endpoint('dst');
   const insecure = src.security === 'none' || dst.security === 'none';
-  if (insecure && !window.confirm('ATENÇÃO: sem TLS, as senhas e o correio viajam em claro pela rede. Continuar mesmo assim?')) return;
+  if (insecure && !window.confirm(INSECURE_WARNING)) return;
   try {
     await api('POST', 'api/jobs', {
       src,

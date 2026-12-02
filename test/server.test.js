@@ -147,3 +147,42 @@ test('isPrivateAddress covers loopback, RFC1918, link-local and mapped IPv6', ()
   }
   for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
 });
+
+const testBody = (over = {}) => ({
+  endpoint: { host: '127.0.0.1', port: 993, security: 'ssl' }, user: 'a', pass: 'b', verifyCert: false, ...over,
+});
+
+test('test-connection logs in read-only and reports the folder count', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const { res, json } = await call(app, 'POST', '/api/test-connection', { ...session, body: testBody() });
+  assert.equal(res.status, 200);
+  assert.deepEqual({ ok: json.ok, folders: json.folders }, { ok: true, folders: 1 });
+  await app.close();
+});
+
+test('test-connection reports refused credentials without echoing them', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const { res, json } = await call(app, 'POST', '/api/test-connection', { ...session, body: testBody({ pass: 'secret-wrong' }) });
+  assert.equal(res.status, 422);
+  assert.match(json.error, /recusados/);
+  assert.equal(JSON.stringify(json).includes('secret-wrong'), false);
+  await app.close();
+});
+
+test('test-connection needs a session, rejects private hosts and insecure mode without confirmation', async () => {
+  const app = await startApp();
+  assert.equal((await call(app, 'POST', '/api/test-connection', { body: testBody() })).res.status, 401);
+  const session = await login(app);
+  const insecure = testBody({ endpoint: { host: '127.0.0.1', port: 143, security: 'none' } });
+  assert.equal((await call(app, 'POST', '/api/test-connection', { ...session, body: insecure })).res.status, 422);
+  await app.close();
+
+  const strict = await startApp({ allowPrivate: false });
+  const strictSession = await login(strict);
+  const blocked = await call(strict, 'POST', '/api/test-connection', { ...strictSession, body: testBody() });
+  assert.equal(blocked.res.status, 422);
+  assert.match(blocked.json.error, /rede privada/);
+  await strict.close();
+});

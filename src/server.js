@@ -4,13 +4,16 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { verifyPassword, randomToken, safeEqual } = require('./secure');
-const { validateJobInput } = require('./validate');
+const { validateJobInput, validateTestInput } = require('./validate');
+const { testConnection } = require('./connection-test');
+const { defaultClientFactory } = require('./migrator');
 const { HttpError } = require('./errors');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/client.js': ['client.js', 'text/javascript; charset=utf-8'],
+  '/csv.js': ['csv.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/logo-blue.svg': ['logo-blue.svg', 'image/svg+xml'],
   '/logo-green.svg': ['logo-green.svg', 'image/svg+xml'],
@@ -21,6 +24,7 @@ const BODY_LIMIT = 2 * 1024 * 1024;
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const LOGIN_DELAY_MS = 700;
+const MAX_CONCURRENT_TESTS = 4;
 const JOB_PATH = /^\/api\/jobs\/([a-f0-9]{16})(?:\/(stop|resume))?$/;
 
 const SECURITY_HEADERS = {
@@ -131,6 +135,20 @@ function createServer({ config, store, manager }) {
     sendJson(res, 200, { ok: true, id });
   }
 
+  let activeTests = 0;
+
+  async function testConnectionRoute(req, res) {
+    const input = await validateTestInput(await readJsonBody(req), config);
+    if (activeTests >= MAX_CONCURRENT_TESTS) throw new HttpError(429, 'Demasiados testes em simultâneo; aguarde um instante');
+    activeTests += 1;
+    try {
+      const result = await testConnection({ ...input, clientFactory: manager.clientFactory || defaultClientFactory });
+      sendJson(res, 200, { ok: true, ...result });
+    } finally {
+      activeTests -= 1;
+    }
+  }
+
   async function jobAction(req, res, id, action) {
     if (!store.exists(id)) throw new HttpError(404, 'Job não encontrado');
     if (req.method === 'GET') {
@@ -169,6 +187,7 @@ function createServer({ config, store, manager }) {
       return sendJson(res, 200, { ok: true, jobs: store.list((id) => manager.isLive(id)) });
     }
     if (pathname === '/api/jobs' && req.method === 'POST') return createJob(req, res);
+    if (pathname === '/api/test-connection' && req.method === 'POST') return testConnectionRoute(req, res);
     const match = JOB_PATH.exec(pathname);
     if (match) return jobAction(req, res, match[1], match[2]);
     throw new HttpError(404, 'Rota desconhecida');
