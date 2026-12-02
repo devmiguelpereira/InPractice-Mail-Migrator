@@ -1,0 +1,12 @@
+# dependências (o cPanel/Node.js Selector cria o seu próprio node_modules)
+node_modules/
+
+# dados de execução: jobs, logs e o segredo gerado
+data/
+tmp/
+
+# ambiente e ficheiros locais
+.env
+.env.*
+*.log
+.DS_Store

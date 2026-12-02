@@ -35,6 +35,13 @@ npm test                                    # node:test, sem dependências extra
 4. Clique em **Run NPM Install** e depois **Start/Restart App**.
 5. Abra o URL, entre com a palavra-passe e faça primeiro uma **Simulação** com uma conta de teste.
 
+### Notas de deploy
+- **Não envie `node_modules/`.** O Node.js Selector do cPanel cria o seu próprio `node_modules` (uma ligação para o
+  ambiente virtual); uma pasta enviada à mão pode entrar em conflito com o CloudLinux. Corra **Run NPM Install**.
+- O ficheiro chama-se **`.cpanel.yml`** (com ponto à frente). Sem o ponto, o cPanel não o reconhece.
+- Depois de enviar alterações: **Atualizar do remoto** e **Implementar comprometimento de HEAD**.
+- `data/` e `node_modules/` estão no `.gitignore`: nunca vão para o repositório.
+
 Para gerar o hash no próprio servidor: no topo da página da aplicação o cPanel mostra o comando
 `source /home/UTILIZADOR/nodevenv/.../bin/activate`; execute-o no Terminal e depois
 `npm run hash -- 'A_SUA_PALAVRA_PASSE'`.
