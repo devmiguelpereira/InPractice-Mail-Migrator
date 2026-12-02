@@ -12,6 +12,10 @@ const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/client.js': ['client.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/logo-blue.svg': ['logo-blue.svg', 'image/svg+xml'],
+  '/logo-green.svg': ['logo-green.svg', 'image/svg+xml'],
+  '/fonts/sora-latin.woff2': ['fonts/sora-latin.woff2', 'font/woff2'],
+  '/fonts/sora-latin-ext.woff2': ['fonts/sora-latin-ext.woff2', 'font/woff2'],
 };
 const BODY_LIMIT = 2 * 1024 * 1024;
 const LOGIN_MAX_FAILS = 5;
@@ -20,7 +24,7 @@ const LOGIN_DELAY_MS = 700;
 const JOB_PATH = /^\/api\/jobs\/([a-f0-9]{16})(?:\/(stop|resume))?$/;
 
 const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',

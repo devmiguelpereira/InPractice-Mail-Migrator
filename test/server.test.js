@@ -60,7 +60,7 @@ test('serves the UI with strict security headers', async () => {
   const app = await startApp();
   const res = await fetch(`${app.base}/`);
   assert.equal(res.status, 200);
-  assert.match(await res.text(), /MailMigrate/);
+  assert.match(await res.text(), /InPractice Mail Migrator/);
   assert.match(res.headers.get('content-security-policy'), /script-src 'self'/);
   assert.equal(res.headers.get('x-frame-options'), 'DENY');
   assert.equal((await fetch(`${app.base}/package.json`)).status, 404);

@@ -1,4 +1,4 @@
-# MailMigrate (Node.js)
+# InPractice Mail Migrator (Node.js)
 
 Migrador de e-mails IMAP → IMAP no estilo do imapsync, 100% Node.js.
 Servidor `http` nativo + `imapflow` (única dependência). Requer **Node 20+**.

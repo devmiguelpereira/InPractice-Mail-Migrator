@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>MailMigrate</title>
+<title>InPractice Mail Migrator</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
   <section id="login" class="card narrow" hidden>
-    <h1>MailMigrate</h1>
+    <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
+    <h1>InPractice Mail Migrator</h1>
     <p class="mute">Migração de e-mails entre servidores IMAP.</p>
     <form id="loginForm" autocomplete="off">
       <label for="password">Senha de acesso</label>
@@ -21,7 +22,13 @@
   </section>
 
   <section id="app" hidden>
-    <header><h1>MailMigrate</h1><button id="logout" type="button">Sair</button></header>
+    <header>
+      <div class="brand">
+        <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
+        <h1>InPractice Mail Migrator</h1>
+      </div>
+      <button id="logout" type="button">Sair</button>
+    </header>
 
     <form id="form" class="card" autocomplete="off">
       <h2>Nova migração</h2>
