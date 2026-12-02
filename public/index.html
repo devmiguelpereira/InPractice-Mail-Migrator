@@ -9,131 +9,183 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <section id="login" class="card narrow" hidden>
-    <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
-    <h1>InPractice Mail Migrator</h1>
-    <p class="mute">Migração de e-mails entre servidores IMAP.</p>
-    <form id="loginForm" autocomplete="off">
-      <label for="password">Palavra-passe de acesso</label>
-      <input id="password" type="password" required>
-      <p id="loginError" class="err"></p>
-      <button class="primary" type="submit">Entrar</button>
-    </form>
-  </section>
+<section id="login" class="card narrow" hidden>
+  <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
+  <h1>InPractice Mail Migrator</h1>
+  <p class="mute">Migração de e-mails entre servidores IMAP.</p>
+  <form id="loginForm" autocomplete="off">
+    <label for="password">Palavra-passe de acesso</label>
+    <input id="password" type="password" required>
+    <p id="loginError" class="err"></p>
+    <button class="primary" type="submit">Entrar</button>
+  </form>
+</section>
 
-  <section id="app" hidden>
-    <header>
-      <div class="brand">
-        <picture><source srcset="logo-green.svg" media="(prefers-color-scheme: dark)"><img src="logo-blue.svg" alt="InPractice"></picture>
-        <h1>InPractice Mail Migrator</h1>
-      </div>
-      <div class="header-actions">
-        <a class="button" id="diagnostics" href="api/diagnostics?days=14" download title="Ficheiro com o ambiente, os jobs recentes e o log da aplicação (dados mascarados), para análise">Diagnóstico</a>
-        <button id="logout" type="button">Sair</button>
-      </div>
+<div id="app" class="shell" hidden>
+  <aside class="sidebar" id="sidebar">
+    <div class="side-brand">
+      <img src="logo-green.svg" alt="InPractice">
+      <span>Mail Migrator</span>
+    </div>
+    <nav class="nav" aria-label="Principal">
+      <a href="#/dashboard" data-route="dashboard"><span class="ico" data-icon="grid"></span>Dashboard</a>
+      <a href="#/nova" data-route="nova"><span class="ico" data-icon="plus"></span>Nova migração</a>
+      <a href="#/ativas" data-route="ativas"><span class="ico" data-icon="activity"></span>Ativas<span class="nav-badge" id="navActive" hidden></span></a>
+      <a href="#/migracoes" data-route="migracoes"><span class="ico" data-icon="list"></span>Migrações</a>
+      <a href="#/agendador" data-route="agendador"><span class="ico" data-icon="calendar"></span>Agendador<span class="nav-badge soft" id="navScheduled" hidden></span></a>
+      <a href="#/logs" data-route="logs"><span class="ico" data-icon="terminal"></span>Logs do servidor</a>
+      <a href="#/definicoes" data-route="definicoes"><span class="ico" data-icon="sliders"></span>Definições</a>
+    </nav>
+    <div class="side-foot">
+      <a class="side-link" id="diagnostics" href="api/diagnostics?days=14" download title="Ficheiro com o ambiente, os jobs recentes e o log da aplicação (dados mascarados), para análise"><span class="ico" data-icon="download"></span>Diagnóstico</a>
+      <button class="side-link" id="logout" type="button"><span class="ico" data-icon="logout"></span>Sair</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <div class="main-col">
+    <header class="topbar">
+      <button class="icon-only" id="burger" type="button" aria-label="Abrir menu" data-icon="menu"></button>
+      <h1 id="pageTitle">Dashboard</h1>
+      <span class="live-status" id="liveStatus" role="status"></span>
     </header>
 
-    <form id="form" class="card" autocomplete="off">
-      <h2>Nova migração</h2>
-      <div class="grid">
-        <fieldset id="src">
-          <h2>Origem (servidor antigo)</h2>
-          <label>Fornecedor</label>
-          <select data-preset>
-            <option value="">Outro (manual)</option>
-            <option value="gmail">Gmail / Google Workspace</option>
-            <option value="outlook">Outlook / Microsoft 365</option>
-            <option value="yahoo">Yahoo Mail</option>
-            <option value="icloud">iCloud Mail</option>
-            <option value="zoho">Zoho Mail</option>
-          </select>
-          <label>Host IMAP</label><input data-k="host" placeholder="imap.antigo.com" required>
+    <main id="views">
+      <section class="view" data-view="dashboard" hidden><div id="dashboardBody"></div></section>
+
+      <section class="view" data-view="nova" hidden>
+        <form id="form" class="card" autocomplete="off">
+          <h2>Nova migração</h2>
           <div class="grid">
-            <div><label>Segurança</label>
-              <select data-k="security">
-                <option value="ssl">SSL/TLS (993)</option>
-                <option value="starttls">STARTTLS (143)</option>
-                <option value="none">Nenhuma (143)</option>
-              </select></div>
-            <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+            <fieldset id="src">
+              <h2>Origem (servidor antigo)</h2>
+              <label>Fornecedor</label>
+              <select data-preset>
+                <option value="">Outro (manual)</option>
+                <option value="gmail">Gmail / Google Workspace</option>
+                <option value="outlook">Outlook / Microsoft 365</option>
+                <option value="yahoo">Yahoo Mail</option>
+                <option value="icloud">iCloud Mail</option>
+                <option value="zoho">Zoho Mail</option>
+              </select>
+              <label>Host IMAP</label><input data-k="host" placeholder="imap.antigo.com" required>
+              <div class="grid">
+                <div><label>Segurança</label>
+                  <select data-k="security">
+                    <option value="ssl">SSL/TLS (993)</option>
+                    <option value="starttls">STARTTLS (143)</option>
+                    <option value="none">Nenhuma (143)</option>
+                  </select></div>
+                <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+              </div>
+              <div class="test"><button type="button" data-test="src">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
+            </fieldset>
+            <fieldset id="dst">
+              <h2>Destino (servidor novo)</h2>
+              <label>Fornecedor</label>
+              <select data-preset>
+                <option value="">Outro (manual)</option>
+                <option value="gmail">Gmail / Google Workspace</option>
+                <option value="outlook">Outlook / Microsoft 365</option>
+                <option value="yahoo">Yahoo Mail</option>
+                <option value="icloud">iCloud Mail</option>
+                <option value="zoho">Zoho Mail</option>
+              </select>
+              <label>Host IMAP</label><input data-k="host" placeholder="mail.seudominio.com" required>
+              <div class="grid">
+                <div><label>Segurança</label>
+                  <select data-k="security">
+                    <option value="ssl">SSL/TLS (993)</option>
+                    <option value="starttls">STARTTLS (143)</option>
+                    <option value="none">Nenhuma (143)</option>
+                  </select></div>
+                <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+              </div>
+              <div class="test"><button type="button" data-test="dst">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
+            </fieldset>
           </div>
-          <div class="test"><button type="button" data-test="src">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
-        </fieldset>
-        <fieldset id="dst">
-          <h2>Destino (servidor novo)</h2>
-          <label>Fornecedor</label>
-          <select data-preset>
-            <option value="">Outro (manual)</option>
-            <option value="gmail">Gmail / Google Workspace</option>
-            <option value="outlook">Outlook / Microsoft 365</option>
-            <option value="yahoo">Yahoo Mail</option>
-            <option value="icloud">iCloud Mail</option>
-            <option value="zoho">Zoho Mail</option>
-          </select>
-          <label>Host IMAP</label><input data-k="host" placeholder="mail.seudominio.com" required>
-          <div class="grid">
-            <div><label>Segurança</label>
-              <select data-k="security">
-                <option value="ssl">SSL/TLS (993)</option>
-                <option value="starttls">STARTTLS (143)</option>
-                <option value="none">Nenhuma (143)</option>
-              </select></div>
-            <div><label>Porta</label><input data-k="port" type="number" value="993" required></div>
+
+          <p class="mute">Gmail, Yahoo, iCloud e Zoho costumam exigir uma palavra-passe de aplicação, e o Outlook / Microsoft 365 costuma bloquear o IMAP com palavra-passe. As pastas de sistema do Gmail (Enviados, Rascunhos, Lixo…) são mapeadas automaticamente; "Todo o correio", "Com estrela" e "Importante" são ignoradas para não duplicar mensagens.</p>
+
+          <h2 class="gap">Contas</h2>
+          <div id="accounts"></div>
+          <div class="inline">
+            <button type="button" id="addRow">+ Adicionar conta</button>
+            <button type="button" id="importCsv">Importar CSV</button>
+            <button type="button" id="validateAll">Validar todas as contas</button>
+            <input type="file" id="csvFile" accept=".csv,.txt,text/csv,text/plain" hidden>
           </div>
-          <div class="test"><button type="button" data-test="dst">Testar ligação</button><span class="test-result mute" role="status" aria-live="polite"></span></div>
-        </fieldset>
-      </div>
+          <p class="mute">CSV com as colunas <code>src_user, src_pass, dst_user, dst_pass</code> (separador , ou ;). Use aspas se a palavra-passe tiver separadores. "Testar ligação" usa a primeira conta.</p>
+          <p id="csvMsg" class="err" role="status"></p>
+          <p id="validateMsg" class="mute" role="status"></p>
 
-      <p class="mute">Gmail, Yahoo, iCloud e Zoho costumam exigir uma palavra-passe de aplicação, e o Outlook / Microsoft 365 costuma bloquear o IMAP com palavra-passe. As pastas de sistema do Gmail (Enviados, Rascunhos, Lixo…) são mapeadas automaticamente; "Todo o correio", "Com estrela" e "Importante" são ignoradas para não duplicar mensagens.</p>
+          <h2 class="gap">Opções</h2>
+          <div class="inline">
+            <label><input type="checkbox" id="verify" checked> Verificar certificados SSL</label>
+            <label><input type="checkbox" id="dry"> Simulação (não grava nada)</label>
+            <label><input type="checkbox" id="keep"> Manter as credenciais cifradas durante <span id="ttlHours">24</span> h (permite sincronizar de novo)</label>
+            <label>Tamanho máx. por e-mail (MB, 0 = sem limite)
+              <input id="maxsize" type="number" min="0" max="500" value="0" class="short"></label>
+          </div>
+          <div class="inline gap">
+            <label>Mensagens desde <input type="date" id="since"></label>
+            <label>até (inclusive) <input type="date" id="until"></label>
+            <span class="mute">Opcional; usa a data de chegada da mensagem.</span>
+          </div>
+          <div id="folderPicker" class="gap" hidden>
+            <label>Pastas a migrar (lidas da primeira conta de origem; desmarque as que não quer)</label>
+            <div class="inline">
+              <button type="button" id="foldersAll">Marcar todas</button>
+              <button type="button" id="foldersNone">Desmarcar todas</button>
+            </div>
+            <div id="folderList" class="folders"></div>
+          </div>
+          <label class="gap">Pastas a ignorar (uma por linha, aceita *)</label>
+          <textarea id="exclude" rows="2" placeholder="Spam&#10;Trash"></textarea>
+          <label class="gap">Mapear pastas (uma regra por linha: <code>origem =&gt; destino</code>; use <code>/</code> para subpastas)</label>
+          <textarea id="folderMap" rows="2" placeholder="Clientes =&gt; Arquivo/Clientes&#10;Sent Items =&gt; Enviados"></textarea>
+          <p class="mute">A regra manual tem prioridade sobre o mapeamento automático. Várias pastas podem apontar para o mesmo destino (ficam juntas, sem duplicados).</p>
 
-      <h2 class="gap">Contas</h2>
-      <div id="accounts"></div>
-      <div class="inline">
-        <button type="button" id="addRow">+ Adicionar conta</button>
-        <button type="button" id="importCsv">Importar CSV</button>
-        <button type="button" id="validateAll">Validar todas as contas</button>
-        <input type="file" id="csvFile" accept=".csv,.txt,text/csv,text/plain" hidden>
-      </div>
-      <p class="mute">CSV com as colunas <code>src_user, src_pass, dst_user, dst_pass</code> (separador , ou ;). Use aspas se a palavra-passe tiver separadores. "Testar ligação" usa a primeira conta.</p>
-      <p id="csvMsg" class="err" role="status"></p>
-      <p id="validateMsg" class="mute" role="status"></p>
+          <h2 class="gap">Quando executar</h2>
+          <div class="inline">
+            <label><input type="radio" name="when" value="now" checked> Agora (em segundo plano)</label>
+            <label><input type="radio" name="when" value="later"> Agendar</label>
+          </div>
+          <div id="scheduleFields" class="inline gap" hidden>
+            <label>Início <input type="datetime-local" id="runAt"></label>
+            <label>Repetir a cada (horas; vazio = uma vez) <input type="number" id="repeatHours" min="1" max="720" class="short"></label>
+            <label>Repetir até <input type="datetime-local" id="repeatUntil"></label>
+          </div>
+          <p id="scheduleNote" class="mute" hidden>Para executar mais tarde, as credenciais ficam guardadas cifradas até à execução. A aplicação tem de estar ativa à hora marcada: veja as instruções no Agendador.</p>
 
-      <h2 class="gap">Opções</h2>
-      <div class="inline">
-        <label><input type="checkbox" id="verify" checked> Verificar certificados SSL</label>
-        <label><input type="checkbox" id="dry"> Simulação (não grava nada)</label>
-        <label><input type="checkbox" id="keep"> Manter as credenciais cifradas durante <span id="ttlHours">24</span> h (permite sincronizar de novo)</label>
-        <label>Tamanho máx. por e-mail (MB, 0 = sem limite)
-          <input id="maxsize" type="number" min="0" max="500" value="0" class="short"></label>
-      </div>
-      <div class="inline gap">
-        <label>Mensagens desde <input type="date" id="since"></label>
-        <label>até (inclusive) <input type="date" id="until"></label>
-        <span class="mute">Opcional; usa a data de chegada da mensagem.</span>
-      </div>
-      <div id="folderPicker" class="gap" hidden>
-        <label>Pastas a migrar (lidas da primeira conta de origem; desmarque as que não quer)</label>
-        <div class="inline">
-          <button type="button" id="foldersAll">Marcar todas</button>
-          <button type="button" id="foldersNone">Desmarcar todas</button>
-        </div>
-        <div id="folderList" class="folders"></div>
-      </div>
-      <label class="gap">Pastas a ignorar (uma por linha, aceita *)</label>
-      <textarea id="exclude" rows="2" placeholder="Spam&#10;Trash"></textarea>
-      <label class="gap">Mapear pastas (uma regra por linha: <code>origem =&gt; destino</code>; use <code>/</code> para subpastas)</label>
-      <textarea id="folderMap" rows="2" placeholder="Clientes =&gt; Arquivo/Clientes&#10;Sent Items =&gt; Enviados"></textarea>
-      <p class="mute">A regra manual tem prioridade sobre o mapeamento automático. Várias pastas podem apontar para o mesmo destino (ficam juntas, sem duplicados).</p>
-      <p id="formError" class="err"></p>
-      <button class="primary" type="submit">Iniciar migração</button>
-      <span class="mute">Pode ser repetida: e-mails já existentes no destino são ignorados.</span>
-    </form>
+          <p id="formError" class="err"></p>
+          <button class="primary" type="submit" id="submitJob">Iniciar migração</button>
+          <span class="mute">Pode ser repetida: e-mails já existentes no destino são ignorados.</span>
+        </form>
+      </section>
 
-    <div class="card"><h2>Migrações</h2><div id="jobs" class="mute">A carregar…</div></div>
-  </section>
-</main>
+      <section class="view" data-view="ativas" hidden>
+        <p class="banner"><span class="ico" data-icon="cloud"></span><span>As migrações correm <strong>no servidor, em segundo plano</strong>. Pode fechar o navegador ou desligar o computador: ao voltar, o estado atual aparece aqui.</span></p>
+        <div id="activeBody"></div>
+      </section>
+
+      <section class="view" data-view="migracoes" hidden><div id="overviewBody"></div></section>
+      <section class="view" data-view="monitor" hidden><div id="monitorBody"></div></section>
+      <section class="view" data-view="agendador" hidden><div id="schedulerBody"></div></section>
+      <section class="view" data-view="logs" hidden><div id="logsBody"></div></section>
+      <section class="view" data-view="definicoes" hidden><div id="settingsBody"></div></section>
+    </main>
+  </div>
+</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="csv.js"></script>
-<script src="client.js"></script>
+<script src="js/core.js"></script>
+<script src="js/new.js"></script>
+<script src="js/dashboard.js"></script>
+<script src="js/jobs.js"></script>
+<script src="js/scheduler.js"></script>
+<script src="js/logs.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

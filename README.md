@@ -31,6 +31,7 @@ npm test                                    # node:test, sem dependências extra
    | `TRUST_PROXY` | `1` (o Passenger fica à frente; vale para o IP do login e para o cookie Secure) |
    | `BASE_PATH` | só se a URL for um subcaminho, ex.: `/migrar` |
    | `CREDENTIALS_TTL_HOURS` | opcional, por omissão `24`: horas durante as quais as credenciais cifradas de um job parado ou terminado ficam guardadas |
+   | `SESSION_TTL_HOURS` | opcional, por omissão `8`: duração da sessão de login |
    | `LOG_LEVEL` | opcional, por omissão `info` (`debug`, `info`, `warn`, `error`): nível do log da aplicação |
    | `LOG_RETENTION_DAYS` | opcional, por omissão `14`: dias de log guardados |
    | `LOG_MAX_MB_PER_DAY` | opcional, por omissão `20`: tamanho máximo do log de cada dia |
@@ -67,6 +68,36 @@ Para gerar o hash no próprio servidor: no topo da página da aplicação o cPan
   tamanho são contadas à parte.
 - Cada mensagem recusada pelo servidor fica listada (conta, pasta, uid, motivo) no **Detalhe (CSV)**.
 - Só **lê** a origem; nunca apaga nada lá.
+
+## Interface
+Menu lateral com sete áreas (o ecrã adapta-se ao telemóvel):
+
+- **Dashboard**: contagens por estado, mensagens e dados copiados, taxa de sucesso, atividade dos últimos 14 dias,
+  saúde do servidor (capacidade, memória, tempo ativo, avisos e erros de 24 h), migrações recentes e próximas execuções.
+- **Nova migração**: o formulário (servidores, contas, opções, filtros) e **Quando executar**: agora ou agendada.
+- **Ativas**: progresso ao vivo de cada migração (percentagem por conta e por pasta, velocidade em mensagens e MB
+  por minuto, tempo restante da pasta atual) com Parar/Monitor. As migrações correm no servidor, em segundo plano:
+  pode fechar o navegador e voltar mais tarde.
+- **Migrações**: tabela com filtros (ativas, agendadas, concluídas, com erros, paradas), pesquisa por servidor e paginação.
+- **Monitor** (`#/migracao/<id>`, abre-se a partir de qualquer lista): contas, verificação por pasta, falhas por mensagem
+  e log em direto, com as ações da migração e os descarregáveis.
+- **Agendador**: ver, pausar, reagendar, executar agora ou remover agendamentos.
+- **Logs do servidor**: log da aplicação com filtro por nível e texto, linhas expansíveis e modo "seguir".
+- **Definições**: valores do servidor aplicados de imediato (migrações em simultâneo, retenção das credenciais,
+  duração da sessão, nível, retenção e tamanho do log; guardados em `DATA_DIR/settings.json`) e preferências deste
+  navegador (tema claro/escuro/automático, intervalo de atualização).
+
+### Agendador: o que tem de saber
+- Um agendamento corre **uma vez** à hora marcada ou **repete-se a cada N horas** até uma data limite.
+- Para executar mais tarde, as credenciais ficam guardadas cifradas até ao fim do agendamento (o prazo normal de
+  retenção não se aplica enquanto houver uma execução pendente).
+- O agendador vive dentro do processo Node.js. O Passenger pode parar aplicações sem tráfego, e uma aplicação parada
+  não dispara nada. Crie uma tarefa **Cron** no cPanel que chame o endereço `/health` (sem sessão) a cada 5 minutos:
+  `*/5 * * * * curl -fsS -o /dev/null https://o-seu-dominio/migrar/health`. Cada chamada também dispara as execuções devidas.
+- Se a aplicação esteve parada à hora marcada, o agendamento corre assim que ela volta, **uma só vez**: as horas
+  perdidas de uma repetição não são repetidas.
+- Dois agendamentos nunca correm o mesmo job em simultâneo; se o limite de migrações simultâneas estiver cheio, a
+  execução fica à espera e é tentada no ciclo seguinte (30 s).
 
 ## Funcionalidades do ecrã
 - **Fornecedor** (Gmail, Outlook/Microsoft 365, Yahoo, iCloud, Zoho): preenche host, porta e segurança.

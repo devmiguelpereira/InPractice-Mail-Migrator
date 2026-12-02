@@ -382,3 +382,33 @@ test('the job list can be limited to active jobs and the job detail carries veri
   assert.equal((await call(app, 'GET', `/api/jobs/${json.id}`, session)).json.verification, undefined);
   await app.close();
 });
+
+test('every script, stylesheet and image the page references is served, the old monolith is gone', async () => {
+  const app = await startApp();
+  const html = await (await fetch(`${app.base}/`)).text();
+  const assets = [...html.matchAll(/(?:src|href|srcset)="([^"#]+\.(?:js|css|svg))"/g)].map((m) => m[1]);
+  for (const expected of ['csv.js', 'js/core.js', 'js/main.js', 'js/jobs.js', 'js/scheduler.js', 'js/logs.js', 'js/settings.js', 'js/dashboard.js', 'js/new.js', 'style.css']) {
+    assert.ok(assets.includes(expected), `index.html must load ${expected}`);
+  }
+  for (const asset of new Set(assets)) {
+    const res = await fetch(`${app.base}/${asset}`);
+    assert.equal(res.status, 200, asset);
+  }
+  assert.equal((await fetch(`${app.base}/client.js`)).status, 404);
+  await app.close();
+});
+
+test('the browser code has no syntax errors and every page registers itself with the router', () => {
+  const vm = require('node:vm');
+  const dir = path.join(__dirname, '..', 'public', 'js');
+  const names = fs.readdirSync(dir).filter((f) => f.endsWith('.js'));
+  assert.ok(names.length >= 8);
+  names.forEach((name) => assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(dir, name), 'utf8'), { filename: name }), name));
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const main = fs.readFileSync(path.join(dir, 'main.js'), 'utf8');
+  const views = [...html.matchAll(/data-view="([a-z]+)"/g)].map((m) => m[1]);
+  const registered = names.flatMap((name) => [...fs.readFileSync(path.join(dir, name), 'utf8').matchAll(/Views\.([a-z]+) = /g)].map((m) => m[1]));
+  // every routed page except the static form must have a module behind it
+  views.filter((v) => v !== 'nova').forEach((view) => assert.ok(registered.includes(view), `no module registers Views.${view}`));
+  views.forEach((view) => assert.ok(main.includes(`view: '${view}'`), `main.js has no route for ${view}`));
+});

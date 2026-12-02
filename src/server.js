@@ -16,8 +16,9 @@ const { createOpsRoutes } = require('./api-ops');
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
-  '/client.js': ['client.js', 'text/javascript; charset=utf-8'],
   '/csv.js': ['csv.js', 'text/javascript; charset=utf-8'],
+  ...Object.fromEntries(['core', 'new', 'dashboard', 'jobs', 'scheduler', 'logs', 'settings', 'main']
+    .map((name) => [`/js/${name}.js`, [`js/${name}.js`, 'text/javascript; charset=utf-8']])),
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/logo-blue.svg': ['logo-blue.svg', 'image/svg+xml'],
   '/logo-green.svg': ['logo-green.svg', 'image/svg+xml'],

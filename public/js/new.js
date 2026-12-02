@@ -1,80 +1,6 @@
 'use strict';
 
-const $ = (selector) => document.querySelector(selector);
-const el = (tag, props = {}, ...kids) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...kids);
-  return node;
-};
-
-let csrf = null;
-
-// Browser errors are sent to the server log (logged-in sessions only; the server rate-limits them).
-const reportedErrors = new Set();
-function reportClientError(payload) {
-  const key = `${payload.message}|${payload.line || ''}`;
-  if (!csrf || reportedErrors.has(key)) return;
-  reportedErrors.add(key);
-  api('POST', 'api/client-log', payload).catch(() => {});
-}
-window.addEventListener('error', (event) => reportClientError({
-  message: event.message, source: event.filename, line: event.lineno, col: event.colno, stack: event.error && event.error.stack,
-}));
-window.addEventListener('unhandledrejection', (event) => {
-  const reason = event.reason || {};
-  reportClientError({ message: String(reason.message || reason), stack: reason.stack });
-});
-
-// Relative URLs keep the app working when it is served from a sub-path (e.g. /migrar/).
-async function api(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    credentials: 'same-origin',
-    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf || '' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const json = await res.json().catch(() => ({ ok: false, error: 'Resposta inválida do servidor' }));
-  if (!json.ok) {
-    const error = new Error(json.error || 'Erro');
-    error.status = res.status;
-    throw error;
-  }
-  return json;
-}
-
-// ---------------------------------------------------------------- session
-function showApp(authenticated) {
-  $('#login').hidden = authenticated;
-  $('#app').hidden = !authenticated;
-}
-
-async function init() {
-  const session = await api('GET', 'api/session');
-  csrf = session.csrf;
-  if (session.credentialsTtlHours) $('#ttlHours').textContent = session.credentialsTtlHours;
-  showApp(session.authenticated);
-  if (session.authenticated) {
-    refresh();
-    setInterval(refresh, 4000);
-  }
-}
-
-$('#loginForm').onsubmit = async (event) => {
-  event.preventDefault();
-  $('#loginError').textContent = '';
-  try {
-    await api('POST', 'api/login', { password: $('#password').value });
-    window.location.reload();
-  } catch (err) {
-    $('#loginError').textContent = err.message;
-  }
-};
-
-$('#logout').onclick = async () => {
-  await api('POST', 'api/logout', {}).catch(() => {});
-  window.location.reload();
-};
-
+// New migration form: accounts, CSV import, provider presets, folder picker, connection tests, validation, submit.
 // ---------------------------------------------------------------- form
 const FIELDS = ['src_user', 'src_pass', 'dst_user', 'dst_pass'];
 const INSECURE_WARNING = 'ATENÇÃO: sem TLS, as palavras-passe e o correio viajam em claro pela rede. Continuar mesmo assim?';
@@ -331,6 +257,49 @@ async function validateAll() {
 
 $('#validateAll').onclick = validateAll;
 
+// ---------------------------------------------------------------- when to run: now or on a schedule
+const SCHEDULE_LEAD_MS = 60 * 60 * 1000;
+const SCHEDULE_ROUND_MS = 5 * 60 * 1000;
+const PAST_TOLERANCE_MS = 60 * 1000;
+
+const wantsSchedule = () => $('input[name=when]:checked').value === 'later';
+
+function toggleSchedule() {
+  const later = wantsSchedule();
+  $('#scheduleFields').hidden = !later;
+  $('#scheduleNote').hidden = !later;
+  $('#submitJob').textContent = later ? 'Agendar migração' : 'Iniciar migração';
+}
+
+/** Local "YYYY-MM-DDTHH:MM" for a datetime-local input. */
+function localInputValue(ms) {
+  const date = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+  return date.toISOString().slice(0, 16);
+}
+
+/** Called by the scheduler page: opens the form already set to "Agendar" with a sensible start time. */
+function prefillSchedule() {
+  $('input[name=when][value=later]').checked = true;
+  if (!$('#runAt').value) $('#runAt').value = localInputValue(Math.ceil((Date.now() + SCHEDULE_LEAD_MS) / SCHEDULE_ROUND_MS) * SCHEDULE_ROUND_MS);
+  toggleSchedule();
+}
+
+$$('input[name=when]').forEach((radio) => { radio.onchange = toggleSchedule; });
+
+function readSchedule() {
+  if (!wantsSchedule()) return null;
+  if (!$('#runAt').value) throw new Error('Escolha a data e a hora de início');
+  const start = new Date($('#runAt').value);
+  if (start.getTime() < Date.now() - PAST_TOLERANCE_MS) throw new Error('A data de início já passou');
+  const until = $('#repeatUntil').value;
+  const repeat = $('#repeatHours').value;
+  return {
+    runAt: start.toISOString(),
+    repeatHours: repeat ? Number(repeat) : null,
+    until: until ? new Date(until).toISOString() : null,
+  };
+}
+
 $('#form').onsubmit = async (event) => {
   event.preventDefault();
   $('#formError').textContent = '';
@@ -342,10 +311,12 @@ $('#form').onsubmit = async (event) => {
   const insecure = src.security === 'none' || dst.security === 'none';
   if (insecure && !window.confirm(INSECURE_WARNING)) return;
   try {
+    const schedule = readSchedule();
     await api('POST', 'api/jobs', {
       src,
       dst,
       accounts,
+      schedule,
       options: {
         allowInsecure: insecure,
         keepCredentials: $('#keep').checked,
@@ -359,168 +330,9 @@ $('#form').onsubmit = async (event) => {
       },
     });
     document.querySelectorAll('#accounts input').forEach((input) => { input.value = ''; });
-    refresh();
+    toast(schedule ? 'Migração agendada' : 'Migração iniciada em segundo plano', 'ok');
+    window.location.hash = schedule ? '#/agendador' : '#/ativas';
   } catch (err) {
     $('#formError').textContent = err.message;
   }
 };
-
-// ---------------------------------------------------------------- jobs
-const STATES = {
-  queued: 'na fila', running: 'em execução', done: 'concluído', done_with_errors: 'concluído com erros',
-  stalled: 'interrompido', stopped: 'parado', error: 'erro',
-};
-const FINISHED = ['done', 'done_with_errors', 'error'];
-const ACTIVE = ['running', 'queued'];
-const openLogs = new Set();
-
-const megabytes = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
-
-function progressPercent(job) {
-  if (FINISHED.includes(job.state)) return 100;
-  const accounts = job.accountTotal || 0;
-  if (!accounts) return 0;
-  const inAccount = job.msgsTotal ? job.msgsDone / job.msgsTotal : 0;
-  return Math.max(0, Math.min(100, Math.round((((job.accountIndex || 1) - 1) + inAccount) / accounts * 100)));
-}
-
-// The list is rebuilt every few seconds; without this the log would jump back to the bottom each time.
-const LOG_BOTTOM_TOLERANCE_PX = 24;
-const logScroll = new Map(); // job id -> { top, bottom } captured just before each re-render
-const logCache = new Map(); // job id -> last text, so an open log does not flash empty while reloading
-
-const isAtBottom = (pre) => pre.scrollHeight - pre.scrollTop - pre.clientHeight < LOG_BOTTOM_TOLERANCE_PX;
-
-function rememberLogScroll() {
-  logScroll.clear();
-  document.querySelectorAll('#jobs .job').forEach((node) => {
-    const pre = node.querySelector('pre');
-    if (pre && !pre.hidden) logScroll.set(node.dataset.id, { top: pre.scrollTop, bottom: isAtBottom(pre) });
-  });
-}
-
-function applyLogScroll(id, pre) {
-  const saved = logScroll.get(id);
-  pre.scrollTop = !saved || saved.bottom ? pre.scrollHeight : saved.top; // follow the tail only if the reader was at the end
-}
-
-function restoreLogScroll() {
-  document.querySelectorAll('#jobs .job').forEach((node) => {
-    const pre = node.querySelector('pre');
-    if (pre && !pre.hidden) applyLogScroll(node.dataset.id, pre);
-  });
-}
-
-async function loadLog(id, pre) {
-  try {
-    const { log } = await api('GET', `api/jobs/${id}`);
-    const text = log || '(vazio)';
-    logCache.set(id, text);
-    pre.textContent = text;
-    applyLogScroll(id, pre);
-  } catch (err) {
-    pre.textContent = err.message;
-  }
-}
-
-async function jobAction(method, url) {
-  try {
-    await api(method, url, method === 'GET' ? undefined : {});
-  } catch (err) {
-    window.alert(err.message);
-  }
-  refresh();
-}
-
-const downloadLink = (id, action, label) => el('a', {
-  className: 'button', href: `api/jobs/${id}/${action}`, download: '', textContent: label,
-});
-
-function actionsFor(job, log) {
-  const actions = el('div', { className: 'actions' });
-  actions.append(el('button', {
-    textContent: 'Log',
-    onclick: () => {
-      if (openLogs.has(job.id)) openLogs.delete(job.id); else openLogs.add(job.id);
-      log.hidden = !openLogs.has(job.id);
-      if (!log.hidden) loadLog(job.id, log);
-    },
-  }));
-  if (ACTIVE.includes(job.state)) {
-    actions.append(el('button', { textContent: 'Parar', onclick: () => jobAction('POST', `api/jobs/${job.id}/stop`) }));
-  }
-  if (job.canResume) {
-    actions.append(el('button', { className: 'primary', textContent: 'Retomar', onclick: () => jobAction('POST', `api/jobs/${job.id}/resume`) }));
-  }
-  if (job.canSync) {
-    actions.append(el('button', { className: 'primary', textContent: 'Sincronizar de novo', onclick: () => jobAction('POST', `api/jobs/${job.id}/resume`) }));
-  }
-  actions.append(
-    downloadLink(job.id, 'report', 'Relatório'),
-    downloadLink(job.id, 'detail', 'Detalhe (CSV)'),
-    downloadLink(job.id, 'log', 'Log completo'),
-  );
-  if (!ACTIVE.includes(job.state)) {
-    actions.append(el('button', {
-      className: 'danger', textContent: 'Apagar',
-      onclick: () => { if (window.confirm('Apagar este job e os seus logs?')) jobAction('DELETE', `api/jobs/${job.id}`); },
-    }));
-  }
-  return actions;
-}
-
-function jobNode(job) {
-  const totals = job.totals || {};
-  const node = el('div', { className: 'job' });
-  node.dataset.id = job.id;
-  node.append(el('div', { className: 'job-head' },
-    el('strong', { textContent: `${job.srcHost} → ${job.dstHost}${job.dryRun ? ' (simulação)' : ''}` }),
-    el('span', { className: `badge ${job.state}`, textContent: STATES[job.state] || job.state })));
-  node.append(el('div', { className: 'bar' }, el('i', { style: `width:${progressPercent(job)}%` })));
-  const folder = job.folder ? ` · pasta: ${job.folder} (${job.msgsDone}/${job.msgsTotal})` : '';
-  node.append(el('div', {
-    className: 'mute',
-    textContent: `Conta ${job.accountIndex || 0}/${job.accountTotal || 0}${folder} · copiados ${totals.copied || 0}`
-      + ` · ignorados ${totals.skipped || 0} · falhas ${totals.failed || 0} · ${megabytes(totals.bytes || 0)}`,
-  }));
-  // Only jobs that ran the post-copy check carry a numeric `missing`; older ones show nothing.
-  if (FINISHED.includes(job.state) && !job.dryRun && typeof totals.missing === 'number') {
-    const missing = totals.missing;
-    node.append(el('div', {
-      className: missing ? 'err' : 'okline',
-      textContent: missing
-        ? `Verificação: ${missing} mensagem(ns) em falta no destino (veja o Detalhe)`
-        : 'Verificação: tudo confere com a origem',
-    }));
-  }
-  (job.accounts || []).filter((a) => a.error).forEach((a) => {
-    node.append(el('div', { className: 'err', textContent: `${a.label}: ${a.error}` }));
-  });
-  if (job.message) node.append(el('div', { className: 'err', textContent: job.message }));
-  if (job.credentialsUntil && !ACTIVE.includes(job.state)) {
-    node.append(el('div', {
-      className: 'mute',
-      textContent: `Credenciais guardadas (cifradas) até ${new Date(job.credentialsUntil).toLocaleString('pt-PT')}`,
-    }));
-  }
-  const log = el('pre', { hidden: !openLogs.has(job.id), textContent: logCache.get(job.id) || '' });
-  node.append(actionsFor(job, log), log);
-  if (!log.hidden) loadLog(job.id, log);
-  return node;
-}
-
-async function refresh() {
-  try {
-    const { jobs } = await api('GET', 'api/jobs');
-    const box = $('#jobs');
-    box.className = '';
-    rememberLogScroll();
-    box.replaceChildren(...(jobs.length ? jobs.map(jobNode) : [el('span', { className: 'mute', textContent: 'Nenhuma migração ainda.' })]));
-    restoreLogScroll();
-  } catch (err) {
-    if (err.status === 401) window.location.reload();
-    $('#jobs').textContent = err.message;
-  }
-}
-
-init().catch((err) => { $('#login').hidden = false; $('#loginError').textContent = err.message; });
