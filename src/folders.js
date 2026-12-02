@@ -4,6 +4,17 @@ const crypto = require('node:crypto');
 
 const SKIP_FLAGS = ['\\noselect', '\\nonexistent'];
 
+// Gmail exposes system folders under "[Gmail]/" (or "[Google Mail]/"). "All Mail", "Starred" and
+// "Important" are views over mail that already lives in other folders: copying them would duplicate it.
+const GMAIL_CONTAINER = /^\[(gmail|google mail)\]/i;
+const GMAIL_VIRTUAL_ROLES = ['\\All', '\\Flagged', '\\Important'];
+
+function stripGmailContainer(path, delimiter) {
+  const delim = delimiter || '/';
+  const parts = path.split(delim);
+  return GMAIL_CONTAINER.test(parts[0]) && parts.length > 1 ? parts.slice(1).join(delim) : path;
+}
+
 /**
  * Personal-namespace prefix of a server, e.g. "INBOX." on cPanel/Dovecot, "" on Gmail.
  * Uses the NAMESPACE answer when available, otherwise infers it from the folder list.
@@ -60,17 +71,21 @@ function planFolders(srcList, dstList, options = {}) {
       dstByRole.set(f.specialUse, f.path);
     }
   }
+  const gmail = srcList.some((f) => GMAIL_CONTAINER.test(f.path));
   const plan = [];
   for (const f of srcList) {
     if (!isSelectable(f) || isExcluded(f.path, exclude)) continue;
-    const rel = stripPrefix(f.path, srcPrefix);
+    if (gmail && GMAIL_VIRTUAL_ROLES.includes(f.specialUse)) continue;
+    // Gmail nests its system folders under "[Gmail]/": treat them as top-level so roles still match.
+    const path = gmail ? stripGmailContainer(f.path, f.delimiter) : f.path;
+    const rel = stripPrefix(path, srcPrefix);
     const topLevel = !rel.includes(f.delimiter || '/');
-    const roleTarget = topLevel && f.path.toUpperCase() !== 'INBOX' && f.specialUse
+    const roleTarget = topLevel && path.toUpperCase() !== 'INBOX' && f.specialUse
       ? dstByRole.get(f.specialUse)
       : undefined;
     plan.push({
       src: f.path,
-      dst: roleTarget || mapFolder(f.path, f.delimiter, dstDelim, srcPrefix, dstPrefix),
+      dst: roleTarget || mapFolder(path, f.delimiter, dstDelim, srcPrefix, dstPrefix),
     });
   }
   return plan;

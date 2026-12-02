@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-PT">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>InPractice Mail Migrator</title>
+<link rel="icon" type="image/svg+xml" href="logo-blue.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,7 +15,7 @@
     <h1>InPractice Mail Migrator</h1>
     <p class="mute">Migração de e-mails entre servidores IMAP.</p>
     <form id="loginForm" autocomplete="off">
-      <label for="password">Senha de acesso</label>
+      <label for="password">Palavra-passe de acesso</label>
       <input id="password" type="password" required>
       <p id="loginError" class="err"></p>
       <button class="primary" type="submit">Entrar</button>
@@ -35,6 +36,15 @@
       <div class="grid">
         <fieldset id="src">
           <h2>Origem (servidor antigo)</h2>
+          <label>Fornecedor</label>
+          <select data-preset>
+            <option value="">Outro (manual)</option>
+            <option value="gmail">Gmail / Google Workspace</option>
+            <option value="outlook">Outlook / Microsoft 365</option>
+            <option value="yahoo">Yahoo Mail</option>
+            <option value="icloud">iCloud Mail</option>
+            <option value="zoho">Zoho Mail</option>
+          </select>
           <label>Host IMAP</label><input data-k="host" placeholder="imap.antigo.com" required>
           <div class="grid">
             <div><label>Segurança</label>
@@ -49,6 +59,15 @@
         </fieldset>
         <fieldset id="dst">
           <h2>Destino (servidor novo)</h2>
+          <label>Fornecedor</label>
+          <select data-preset>
+            <option value="">Outro (manual)</option>
+            <option value="gmail">Gmail / Google Workspace</option>
+            <option value="outlook">Outlook / Microsoft 365</option>
+            <option value="yahoo">Yahoo Mail</option>
+            <option value="icloud">iCloud Mail</option>
+            <option value="zoho">Zoho Mail</option>
+          </select>
           <label>Host IMAP</label><input data-k="host" placeholder="mail.seudominio.com" required>
           <div class="grid">
             <div><label>Segurança</label>
@@ -63,20 +82,25 @@
         </fieldset>
       </div>
 
+      <p class="mute">Gmail, Yahoo, iCloud e Zoho costumam exigir uma palavra-passe de aplicação, e o Outlook / Microsoft 365 costuma bloquear o IMAP com palavra-passe. As pastas de sistema do Gmail (Enviados, Rascunhos, Lixo…) são mapeadas automaticamente; "Todo o correio", "Com estrela" e "Importante" são ignoradas para não duplicar mensagens.</p>
+
       <h2 class="gap">Contas</h2>
       <div id="accounts"></div>
       <div class="inline">
         <button type="button" id="addRow">+ Adicionar conta</button>
         <button type="button" id="importCsv">Importar CSV</button>
+        <button type="button" id="validateAll">Validar todas as contas</button>
         <input type="file" id="csvFile" accept=".csv,.txt,text/csv,text/plain" hidden>
       </div>
-      <p class="mute">CSV com as colunas <code>src_user, src_pass, dst_user, dst_pass</code> (separador , ou ;). Use aspas se a senha tiver separadores. "Testar ligação" usa a primeira conta.</p>
+      <p class="mute">CSV com as colunas <code>src_user, src_pass, dst_user, dst_pass</code> (separador , ou ;). Use aspas se a palavra-passe tiver separadores. "Testar ligação" usa a primeira conta.</p>
       <p id="csvMsg" class="err" role="status"></p>
+      <p id="validateMsg" class="mute" role="status"></p>
 
       <h2 class="gap">Opções</h2>
       <div class="inline">
         <label><input type="checkbox" id="verify" checked> Verificar certificados SSL</label>
         <label><input type="checkbox" id="dry"> Simulação (não grava nada)</label>
+        <label><input type="checkbox" id="keep"> Manter as credenciais cifradas durante <span id="ttlHours">24</span> h (permite sincronizar de novo)</label>
         <label>Tamanho máx. por e-mail (MB, 0 = sem limite)
           <input id="maxsize" type="number" min="0" max="500" value="0" class="short"></label>
       </div>
@@ -87,7 +111,7 @@
       <span class="mute">Pode ser repetida: e-mails já existentes no destino são ignorados.</span>
     </form>
 
-    <div class="card"><h2>Migrações</h2><div id="jobs" class="mute">Carregando…</div></div>
+    <div class="card"><h2>Migrações</h2><div id="jobs" class="mute">A carregar…</div></div>
   </section>
 </main>
 <script src="csv.js"></script>

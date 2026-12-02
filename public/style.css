@@ -62,6 +62,10 @@ button.primary:hover{background:var(--accent-hover);border-color:var(--accent-ho
 button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad);background:transparent}
 .narrow button.primary{width:100%;margin-top:6px}
 
+.row[data-state=ok] input{border-color:var(--ok)}
+.row[data-state=bad] input{border-color:var(--bad)}
+.row[data-state=pending] input{opacity:.6}
+.okline{color:var(--ok);font-size:13px}
 .test{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
 .test button{padding:6px 12px;font-size:13px}
 .test-result.ok{color:var(--ok)}.test-result.err{color:var(--bad)}
@@ -81,6 +85,8 @@ pre{background:var(--field);border:1px solid var(--line);border-radius:8px;paddi
 .job{border-top:1px solid var(--line);padding:14px 0}.job:first-child{border-top:0;padding-top:0}
 .job-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .actions{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
-.actions button{padding:6px 12px;font-size:13px}
+.actions button,.actions .button{padding:6px 12px;font-size:13px}
+a.button{display:inline-block;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:500;text-decoration:none;transition:background .15s,border-color .15s}
+a.button:hover{border-color:var(--accent);background:var(--accent-soft)}
 
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

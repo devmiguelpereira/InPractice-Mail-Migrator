@@ -10,7 +10,28 @@ const ID_RE = /^[a-f0-9]{16}$/;
 const FLUSH_INTERVAL_MS = 1000;
 const LOG_TAIL_BYTES = 16384;
 
-const emptyTotals = () => ({ copied: 0, skipped: 0, failed: 0, bytes: 0, folders: 0 });
+const emptyTotals = () => ({ copied: 0, skipped: 0, failed: 0, missing: 0, bytes: 0, folders: 0 });
+const MAX_DETAIL_ROWS = 20000; // bounds what a detail report reads back from disk
+
+function readJsonLines(file, limit = MAX_DETAIL_ROWS) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const rows = [];
+  for (const line of text.split('\n')) {
+    if (rows.length >= limit) break;
+    if (!line) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      // a torn last line after a crash is ignored
+    }
+  }
+  return rows;
+}
 
 function writeAtomic(file, text) {
   const tmp = `${file}.tmp`;
@@ -31,7 +52,12 @@ class Reporter {
   constructor(dir, accounts) {
     this.statusFile = path.join(dir, 'status.json');
     this.logFile = path.join(dir, 'log.txt');
+    this.failuresFile = path.join(dir, 'failures.jsonl');
+    this.verificationFile = path.join(dir, 'verification.jsonl');
     this.lastWrite = 0;
+    // A (re)started run reports from scratch, like status.json, so old entries never contradict the new totals.
+    fs.writeFileSync(this.failuresFile, '', { mode: 0o600 });
+    fs.writeFileSync(this.verificationFile, '', { mode: 0o600 });
     this.status = {
       state: 'running', started: Date.now(), updated: Date.now(), finished: null, message: '',
       accountIndex: 0, accountTotal: accounts.length,
@@ -39,10 +65,20 @@ class Reporter {
       totals: emptyTotals(),
       accounts: accounts.map((a) => ({
         label: `${a.src_user} -> ${a.dst_user}`, state: 'pending',
-        copied: 0, skipped: 0, failed: 0, bytes: 0, error: '',
+        copied: 0, skipped: 0, failed: 0, missing: 0, bytes: 0, error: '',
       })),
     };
     this.flush(true);
+  }
+
+  /** One message (or folder, when uid is empty) that could not be copied. */
+  fail({ account, folder, uid = '', reason }) {
+    fs.appendFileSync(this.failuresFile, `${JSON.stringify({ account, folder, uid, reason })}\n`, { mode: 0o600 });
+  }
+
+  /** Result of the post-copy check of one folder. */
+  verify(entry) {
+    fs.appendFileSync(this.verificationFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
   }
 
   log(text) {
@@ -67,10 +103,11 @@ class Reporter {
 }
 
 class JobStore {
-  constructor({ dataDir, secret, staleSeconds }) {
+  constructor({ dataDir, secret, staleSeconds, credentialsTtlHours }) {
     this.jobsDir = path.join(dataDir, 'jobs');
     this.secret = secret;
     this.staleMs = (staleSeconds || 90) * 1000;
+    this.credentialsTtlMs = (credentialsTtlHours || 24) * 3600 * 1000;
     fs.mkdirSync(this.jobsDir, { recursive: true, mode: 0o700 });
   }
 
@@ -130,6 +167,7 @@ class JobStore {
     } else if (status.state === 'running' && !isLive) {
       status = { ...status, state: 'stalled' };
     }
+    const hasSecrets = Boolean(job.secrets);
     return {
       ...status,
       id,
@@ -137,8 +175,59 @@ class JobStore {
       dryRun: Boolean(job.options && job.options.dryRun),
       srcHost: job.src ? job.src.host : '',
       dstHost: job.dst ? job.dst.host : '',
-      canResume: ['stalled', 'stopped'].includes(status.state) && Boolean(job.secrets),
+      interrupted: Boolean(status.interrupted),
+      canResume: ['stalled', 'stopped'].includes(status.state) && hasSecrets,
+      canSync: ['done', 'done_with_errors', 'error'].includes(status.state) && hasSecrets,
+      credentialsUntil: hasSecrets ? this.credentialsReference(status, job) + this.credentialsTtlMs : null,
     };
+  }
+
+  /** Moment the credential retention clock started: when the job last finished or showed life. */
+  credentialsReference(status, job) {
+    return status.finished || status.updated || job.created || 0;
+  }
+
+  /** Jobs that died with the process (or were stopped by a shutdown) and should continue by themselves. */
+  autoResumeCandidates(isLive) {
+    const now = Date.now();
+    return this.list(isLive)
+      .filter((s) => s.canResume && (s.interrupted || (s.state === 'stalled' && now - (s.updated || 0) > this.staleMs)))
+      .map((s) => s.id);
+  }
+
+  /** Wipes stored passwords of idle jobs older than the retention period; returns the affected ids. */
+  scrubExpired(isLive) {
+    const now = Date.now();
+    const expired = fs.readdirSync(this.jobsDir)
+      .filter((id) => ID_RE.test(id) && !isLive(id))
+      .filter((id) => {
+        const job = readJson(path.join(this.dir(id), 'job.json'));
+        if (!job || !job.secrets) return false;
+        const status = readJson(path.join(this.dir(id), 'status.json')) || {};
+        return now - this.credentialsReference(status, job) > this.credentialsTtlMs;
+      });
+    expired.forEach((id) => {
+      this.scrub(id);
+      this.appendLog(id, 'Credenciais removidas (prazo de retenção expirado)');
+    });
+    return expired;
+  }
+
+  appendLog(id, text) {
+    const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    fs.appendFileSync(path.join(this.dir(id), 'log.txt'), `${stamp} ${text}\n`, { mode: 0o600 });
+  }
+
+  logPath(id) {
+    return path.join(this.dir(id), 'log.txt');
+  }
+
+  readFailures(id) {
+    return readJsonLines(path.join(this.dir(id), 'failures.jsonl'));
+  }
+
+  readVerification(id) {
+    return readJsonLines(path.join(this.dir(id), 'verification.jsonl'));
   }
 
   list(isLive) {

@@ -62,3 +62,22 @@ test('planFolders keeps the source name when the destination has no matching rol
 test('messageKey tolerates an invalid Date header', () => {
   assert.match(messageKey({ subject: 'x', date: new Date('not a date') }), /^h:/);
 });
+
+test('planFolders maps Gmail system folders to roles and skips its virtual views', () => {
+  const src = [
+    folder('INBOX', '/'), folder('[Gmail]', '/', undefined, ['\\Noselect']),
+    folder('[Gmail]/Sent Mail', '/', '\\Sent'), folder('[Gmail]/Drafts', '/', '\\Drafts'),
+    folder('[Gmail]/All Mail', '/', '\\All'), folder('[Gmail]/Starred', '/', '\\Flagged'),
+    folder('[Gmail]/Important', '/', '\\Important'), folder('[Gmail]/Chats', '/'),
+    folder('Clients/Acme', '/'),
+  ];
+  const dst = [folder('INBOX', '.'), folder('INBOX.Sent', '.', '\\Sent'), folder('INBOX.Drafts', '.', '\\Drafts')];
+  const plan = planFolders(src, dst, { srcPrefix: '', dstPrefix: 'INBOX.' });
+  assert.deepEqual(plan, [
+    { src: 'INBOX', dst: 'INBOX' },
+    { src: '[Gmail]/Sent Mail', dst: 'INBOX.Sent' },
+    { src: '[Gmail]/Drafts', dst: 'INBOX.Drafts' },
+    { src: '[Gmail]/Chats', dst: 'INBOX.Chats' },
+    { src: 'Clients/Acme', dst: 'INBOX.Clients.Acme' },
+  ]);
+});

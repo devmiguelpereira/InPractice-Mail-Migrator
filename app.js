@@ -8,7 +8,7 @@ const { createServer } = require('./src/server');
 
 const config = loadConfig();
 if (!config.passwordHash) {
-  process.stderr.write('mailmigrate: ERRO FATAL: APP_PASSWORD_HASH não definido; ninguém conseguiria entrar. Rode "npm run hash -- SENHA" e defina a variável.\n');
+  process.stderr.write('mailmigrate: ERRO FATAL: APP_PASSWORD_HASH não definido; ninguém conseguiria entrar. Execute "npm run hash -- PALAVRA-PASSE" e defina a variável.\n');
   process.exit(1);
 }
 
@@ -16,8 +16,15 @@ const store = new JobStore(config);
 const manager = new JobManager({ store, config });
 const server = createServer({ config, store, manager });
 
+const HOUR_MS = 3600 * 1000;
+manager.sweepCredentials(); // expire first, so jobs past the retention period are not resumed
+manager.resumeInterrupted();
+// Jobs that were updated moments ago may still be alive in another instance; look again once they are stale.
+setTimeout(() => manager.resumeInterrupted(), (config.staleSeconds + 5) * 1000).unref();
+setInterval(() => manager.sweepCredentials(), HOUR_MS).unref();
+
 server.listen(config.port, config.host, () => {
-  process.stderr.write(`mailmigrate: ouvindo em ${config.host}:${config.port}${config.basePath || ''}\n`);
+  process.stderr.write(`mailmigrate: a escutar em ${config.host}:${config.port}${config.basePath || ''}\n`);
 });
 
 async function shutdown() {

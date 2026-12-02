@@ -1,19 +1,20 @@
 # InPractice Mail Migrator (Node.js)
 
-Migrador de e-mails IMAP → IMAP no estilo do imapsync, 100% Node.js.
+Migrador de emails IMAP → IMAP ao estilo do imapsync, 100 % Node.js.
 Servidor `http` nativo + `imapflow` (única dependência). Requer **Node 20+**.
 
-## Rodar localmente
+## Correr localmente
 ```bash
 npm install
-npm run hash -- 'SUA_SENHA'          # imprime o valor de APP_PASSWORD_HASH
+npm run hash -- 'A_SUA_PALAVRA_PASSE'   # imprime o valor de APP_PASSWORD_HASH
 APP_PASSWORD_HASH='scrypt$...' npm start    # http://127.0.0.1:3000
-npm test                              # 21 testes (node:test, sem dependências extras)
+npm test                                    # node:test, sem dependências extra
 ```
 
 ## Publicar no cPanel (Setup Node.js App)
-1. Compacte o projeto **sem** `node_modules/` e `data/` e envie/extraia em `/home/USUARIO/mailmigrate-node`
-   (fora do `public_html`).
+1. Envie o projeto **sem** `node_modules/` e `data/` para `/home/UTILIZADOR/mailmigrate-node`
+   (fora do `public_html`). Com o Git do cPanel, o ficheiro `.cpanel.yml` copia `app.js`, `src`, `scripts`
+   e `public` (incluindo `public/fonts`) para essa pasta.
 2. cPanel → **Setup Node.js App** → **Create Application**:
    - Node.js version: **20 ou superior** (22 é melhor)
    - Application mode: **Production**
@@ -24,40 +25,69 @@ npm test                              # 21 testes (node:test, sem dependências 
 
    | Variável | Valor |
    |---|---|
-   | `APP_PASSWORD_HASH` | saída de `npm run hash -- 'SUA_SENHA'` (começa com `scrypt$`) |
-   | `APP_SECRET` | texto aleatório longo (criptografa as senhas dos jobs em disco) |
-   | `DATA_DIR` | `/home/USUARIO/mailmigrate-data` (fora do public_html) |
-   | `TRUST_PROXY` | `1` (o Passenger fica na frente; vale para o IP do login e o cookie Secure) |
+   | `APP_PASSWORD_HASH` | saída de `npm run hash -- 'A_SUA_PALAVRA_PASSE'` (começa por `scrypt$`). **Obrigatória**: sem ela a aplicação não arranca |
+   | `APP_SECRET` | texto aleatório longo (cifra as palavras-passe dos jobs em disco) |
+   | `DATA_DIR` | `/home/UTILIZADOR/mailmigrate-data` (fora do public_html) |
+   | `TRUST_PROXY` | `1` (o Passenger fica à frente; vale para o IP do login e para o cookie Secure) |
    | `BASE_PATH` | só se a URL for um subcaminho, ex.: `/migrar` |
+   | `CREDENTIALS_TTL_HOURS` | opcional, por omissão `24`: horas durante as quais as credenciais cifradas de um job parado ou terminado ficam guardadas |
 
 4. Clique em **Run NPM Install** e depois **Start/Restart App**.
-5. Abra a URL, entre com a senha e faça primeiro uma **Simulação** com uma conta de teste.
+5. Abra o URL, entre com a palavra-passe e faça primeiro uma **Simulação** com uma conta de teste.
 
-Para gerar o hash no próprio servidor: no topo da página do app o cPanel mostra o comando
-`source /home/USUARIO/nodevenv/.../bin/activate`; rode-o no Terminal e depois `npm run hash -- 'SUA_SENHA'`.
+Para gerar o hash no próprio servidor: no topo da página da aplicação o cPanel mostra o comando
+`source /home/UTILIZADOR/nodevenv/.../bin/activate`; execute-o no Terminal e depois
+`npm run hash -- 'A_SUA_PALAVRA_PASSE'`.
 
 ## Como funciona
-- A migração roda **dentro do processo Node** (sem PHP/Python). Cada job guarda `job.json`, `status.json`
+- A migração corre **dentro do processo Node** (sem PHP/Python). Cada job guarda `job.json`, `status.json`
   e `log.txt` em `DATA_DIR/jobs/<id>/`.
-- Copia pasta a pasta preservando flags e data original; `\Recent` é descartado.
-- Evita duplicados pelo `Message-ID` (ou hash de Data+Assunto+Remetente): **rodar de novo copia só o que falta**.
+- Copia pasta a pasta, preservando flags e data original; `\Recent` é descartado.
+- Evita duplicados pelo `Message-ID` (ou, sem ele, hash de Data+Assunto+Remetente, contando as cópias já
+  existentes no destino): **correr de novo copia só o que falta**.
 - Mapeia Sent/Drafts/Trash/Junk/Archive pelos atributos SPECIAL-USE do servidor e ajusta separador e prefixo
   `INBOX.` (Dovecot/cPanel).
-- Reconecta até 3 vezes se a conexão cair; erros de uma mensagem (ex.: cota cheia) contam como "falha" e o job segue.
+- **Gmail como origem:** as pastas de sistema de `[Gmail]/…` são mapeadas para o papel equivalente no destino;
+  "Todo o correio", "Com estrela" e "Importante" são ignoradas porque duplicariam mensagens.
+- Se uma pasta falhar (3 tentativas), o erro fica no log, conta como falha e **as restantes pastas continuam**.
+  Erros de uma mensagem (ex.: quota cheia) contam como "falha" e o job segue.
+- **Verificação pós-migração:** depois de copiar cada pasta (fora da Simulação) volta a ler o destino e confirma que cada
+  mensagem da origem lá está. As que faltam sem erro registado deixam a conta em "concluído com erros"; as ignoradas por
+  tamanho são contadas à parte.
+- Cada mensagem recusada pelo servidor fica listada (conta, pasta, uid, motivo) no **Detalhe (CSV)**.
 - Só **lê** a origem; nunca apaga nada lá.
 
+## Funcionalidades do ecrã
+- **Fornecedor** (Gmail, Outlook/Microsoft 365, Yahoo, iCloud, Zoho): preenche host, porta e segurança.
+- **Testar ligação**: faz login só de leitura e conta as pastas, antes de lançar o job.
+- **Importar CSV** de contas (`src_user, src_pass, dst_user, dst_pass`; separador `,` ou `;`; cabeçalho opcional).
+- **Validar todas as contas**: testa o login de cada linha (origem e destino) antes de lançar; as linhas ficam a verde ou a vermelho, com o motivo.
+- **Relatório** (resumo por conta), **Detalhe (CSV)** (verificação por pasta e lista de falhas por mensagem) e **Log completo**, descarregáveis por job (CSV com `;`).
+- **Sincronizar de novo**: disponível enquanto as credenciais estiverem guardadas (opção "Manter as credenciais
+  cifradas…" ao criar o job). Só copia o que falta.
+
+## Retoma automática
+Se a aplicação reiniciar (deploy, limites do CloudLinux, Passenger), os jobs interrompidos **continuam sozinhos**
+ao arrancar, desde que ainda tenham credenciais guardadas. Um job parado com o botão **Parar** não é retomado
+automaticamente. Um job só é retomado depois de deixar de ser atualizado há mais de 90 s, para não correr em
+duplicado se existir outra instância viva.
+
 ## Segurança
-- Login com senha (scrypt), sessão `HttpOnly` + `SameSite=Strict`, token CSRF, checagem de Origin,
+- Login com palavra-passe (scrypt), sessão `HttpOnly` + `SameSite=Strict`, token CSRF, verificação de Origin,
   bloqueio de 15 min após 5 erros por IP, CSP estrita sem scripts inline.
-- Bloqueia hosts que resolvem para rede privada/reservada (SSRF) e fixa o IP validado na conexão;
-  portas permitidas: 143 e 993. `ALLOW_PRIVATE_HOSTS=1` desativa isso (só para IMAP interno).
-- Senhas dos e-mails ficam em disco **criptografadas (AES-256-GCM)** só enquanto o job pode ser retomado
-  e são apagadas ao concluir/dar erro. "Apagar" remove tudo.
+- Com `TRUST_PROXY=1` conta-se a **última** entrada de `X-Forwarded-For` (a acrescentada pelo proxy); as
+  anteriores vêm do cliente e podem ser falsificadas.
+- Bloqueia hosts que resolvem para rede privada/reservada (SSRF) e fixa o IP validado na ligação;
+  portas permitidas: 143 e 993. `ALLOW_PRIVATE_HOSTS=1` desativa isto (só para IMAP interno).
+- O modo **sem TLS** exige confirmação explícita, porque as palavras-passe viajam em claro.
+- As palavras-passe dos emails ficam em disco **cifradas (AES-256-GCM)** só enquanto o job pode ser retomado ou
+  sincronizado de novo, e são apagadas ao concluir (salvo a opção de as manter), quando o prazo
+  `CREDENTIALS_TTL_HOURS` expira, ou ao "Apagar".
 - Use HTTPS (AutoSSL do cPanel). Opcional: proteja também com **Privacidade de Diretório**.
 
 ## Limites
-- Se o Passenger/cPanel reiniciar o app, jobs em andamento viram **"interrompido"** (ou "parado" em
-  reinício limpo); use **Retomar**.
-- Contas OAuth-only (Gmail / Microsoft 365) precisam de senha de app ou IMAP básico habilitado.
+- Sessões, bloqueios de login e jobs ativos vivem em memória do processo: confirme no Node.js Selector que o
+  Passenger corre **uma só instância**.
+- Contas só com OAuth (Gmail / Microsoft 365) precisam de palavra-passe de aplicação ou IMAP básico ativo.
 - Os testes usam um servidor IMAP simulado em memória: **valide com uma conta real em modo Simulação**
-  antes de migrar de verdade.
+  antes de migrar a sério.

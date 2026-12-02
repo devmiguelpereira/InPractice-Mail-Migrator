@@ -38,6 +38,7 @@ function loadConfig(env = process.env) {
     maxAccounts: 200,
     maxConcurrentJobs: Number(env.MAX_JOBS) || 2,
     staleSeconds: 90,
+    credentialsTtlHours: Math.max(1, Number(env.CREDENTIALS_TTL_HOURS) || 24),
     sessionTtlMs: 8 * 3600 * 1000,
   });
 }

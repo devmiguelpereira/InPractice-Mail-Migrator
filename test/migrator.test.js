@@ -106,7 +106,7 @@ test('recovers from a dropped connection by reconnecting', async () => {
   assert.equal(final, 'done');
   assert.equal(status.totals.copied, 5);
   assert.equal(status.totals.failed, 0);
-  assert.match(log, /Problema de conexão/);
+  assert.match(log, /Problema de ligação/);
   assert.equal(servers.dst.folders.get('INBOX').msgs.length, 3); // no duplicates after the retry
 });
 
@@ -127,7 +127,7 @@ test('skips messages above the size limit', async () => {
   const { status, log } = await run(makeJob({ maxSizeMb: 1 }), servers);
 
   assert.equal(servers.dst.subjects('INBOX').includes('big'), false);
-  assert.match(log, /grande demais/);
+  assert.match(log, /demasiado grande/);
   assert.equal(status.totals.copied, 5);
 });
 
@@ -189,4 +189,71 @@ test('a folder that fails does not abort the remaining folders', async () => {
   assert.equal(final, 'done_with_errors');
   assert.equal(reporter.status.accounts[0].state, 'done_with_errors');
   assert.deepEqual(servers.dst.subjects('INBOX.Café'), ['cafe']);
+});
+
+function withDestinationAppend(handler) {
+  const client = factoryFor.apply(null, [handler.servers]);
+  return (ep, auth, opts) => {
+    const c = client(ep, auth, opts);
+    if (ep.host === 'dst.test') {
+      const original = c.append.bind(c);
+      c.append = async (p, s, f, d) => handler.append(original, p, s, f, d);
+    }
+    return c;
+  };
+}
+
+async function runWith(job, clientFactory) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-'));
+  const reporter = new Reporter(dir, job.accounts);
+  const final = await runMigration({ job, reporter, signal: new AbortController().signal, clientFactory });
+  const lines = (name) => fs.readFileSync(path.join(dir, name), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { final, status: reporter.status, log: fs.readFileSync(path.join(dir, 'log.txt'), 'utf8'), lines };
+}
+
+test('every copied folder is verified against the destination', async () => {
+  const { final, status, log } = await run(makeJob(), buildServers());
+  assert.equal(final, 'done');
+  assert.equal(status.totals.missing, 0);
+  assert.match(log, /Verificação INBOX: origem 3, destino 3, correspondem 3/);
+});
+
+test('a destination that accepts APPEND but loses the message is caught by the verification', async () => {
+  const servers = buildServers();
+  const factory = withDestinationAppend({
+    servers: { 'src.test': servers.src, 'dst.test': servers.dst },
+    append: async (original, p, s, f, d) => (s.toString().includes('Subject: work') ? { uid: 1 } : original(p, s, f, d)),
+  });
+  const { final, status, lines } = await runWith(makeJob(), factory);
+  assert.equal(final, 'done_with_errors');
+  assert.equal(status.totals.failed, 0);
+  assert.equal(status.totals.missing, 1);
+  assert.equal(status.accounts[0].state, 'done_with_errors');
+  const work = lines('verification.jsonl').find((v) => v.folder === 'Work.2020');
+  assert.deepEqual({ missing: work.missing, unexplained: work.unexplained, uids: work.missingUids.length }, { missing: 1, unexplained: 1, uids: 1 });
+});
+
+test('a refused message is listed with its reason and not counted a second time as missing', async () => {
+  const servers = buildServers();
+  const factory = withDestinationAppend({
+    servers: { 'src.test': servers.src, 'dst.test': servers.dst },
+    append: async (original, p, s, f, d) => {
+      if (s.toString().includes('Subject: work')) throw Object.assign(new Error('Quota exceeded'), { responseStatus: 'NO', serverResponseCode: 'OVERQUOTA' });
+      return original(p, s, f, d);
+    },
+  });
+  const { final, status, lines } = await runWith(makeJob(), factory);
+  assert.equal(final, 'done_with_errors');
+  assert.equal(status.totals.failed, 1);
+  assert.equal(status.totals.missing, 0);
+  const [failure] = lines('failures.jsonl');
+  assert.equal(failure.folder, 'Work.2020');
+  assert.match(failure.reason, /Quota exceeded|OVERQUOTA/);
+  assert.equal(failure.account.includes('old@src'), true);
+});
+
+test('a dry run does not verify anything', async () => {
+  const { log, status } = await run(makeJob({ dryRun: true }), buildServers());
+  assert.equal(log.includes('Verificação'), false);
+  assert.equal(status.totals.missing, 0);
 });

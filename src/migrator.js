@@ -2,6 +2,7 @@
 
 const { ImapFlow } = require('imapflow');
 const { detectPrefix, planFolders, messageKey } = require('./folders');
+const { compareFolder } = require('./verify');
 
 const MAX_RETRIES = 3;
 const MB = 1024 * 1024;
@@ -49,6 +50,7 @@ class Migration {
     this.src = null;
     this.dst = null;
     this.acc = null;
+    this.folderFailed = 0; // server-refused messages of the folder being synced
   }
 
   throwIfStopped() {
@@ -78,7 +80,7 @@ class Migration {
     try {
       await this.open(account);
       await this.syncAll(account);
-      this.acc.state = this.acc.failed === 0 ? 'done' : 'done_with_errors';
+      this.acc.state = this.acc.failed === 0 && this.acc.missing === 0 ? 'done' : 'done_with_errors';
     } catch (err) {
       if (err instanceof StopRequested) {
         this.acc.state = 'stopped';
@@ -119,6 +121,7 @@ class Migration {
       this.acc.failed += 1;
       this.rep.status.totals.failed += 1;
       this.rep.log(`ERRO pasta ${folder.src}: ${describeError(err)} (continuando com as restantes)`);
+      this.rep.fail({ account: this.acc.label, folder: folder.src, reason: describeError(err) });
       await this.open(account); // the link may be dead after the last attempt
     }
   }
@@ -130,7 +133,7 @@ class Migration {
         return;
       } catch (err) {
         if (err instanceof StopRequested || attempt === MAX_RETRIES) throw err;
-        this.rep.log(`Problema de conexão (${describeError(err)}), tentativa ${attempt}/${MAX_RETRIES}`);
+        this.rep.log(`Problema de ligação (${describeError(err)}), tentativa ${attempt}/${MAX_RETRIES}`);
         await new Promise((resolve) => setTimeout(resolve, 2000 * attempt * (this.opts.retryDelayScale ?? 1)));
         await this.open(account); // messages already copied are skipped on the next pass
       }
@@ -192,7 +195,7 @@ class Migration {
       } else if (maxBytes && m.size > maxBytes) {
         this.acc.skipped += 1;
         totals.skipped += 1;
-        this.rep.log(`${folderName}: uid ${m.uid} ignorado (grande demais: ${m.size} bytes)`);
+        this.rep.log(`${folderName}: uid ${m.uid} ignorado (demasiado grande: ${m.size} bytes)`);
       } else {
         pending.push(m);
       }
@@ -201,6 +204,7 @@ class Migration {
   }
 
   async syncFolder({ src, dst }, dstPaths) {
+    this.folderFailed = 0;
     const messages = await this.listSource(src);
     this.rep.status.msgsDone = 0;
     this.rep.status.msgsTotal = messages.length;
@@ -214,6 +218,22 @@ class Migration {
     this.rep.log(`${src} -> ${dst}: ${messages.length} no total, ${pending.length} a copiar`);
     this.rep.status.msgsTotal = pending.length;
     await this.copyAll(src, dst, pending);
+    if (!this.opts.dryRun) await this.verifyFolder(src, dst, messages);
+  }
+
+  /** Re-reads the destination and checks that every source message of the folder is there. */
+  async verifyFolder(srcPath, dstPath, messages) {
+    const destinationKeys = await this.listDestinationKeys(dstPath);
+    const maxBytes = (this.opts.maxSizeMb || 0) * MB;
+    const result = compareFolder(messages, destinationKeys, maxBytes);
+    // Messages the server refused are already counted as failures; only the rest are silent gaps.
+    const unexplained = Math.max(0, result.missing - this.folderFailed);
+    this.rep.verify({ account: this.acc.label, folder: srcPath, destinationFolder: dstPath, ...result, unexplained });
+    this.acc.missing += unexplained;
+    this.rep.status.totals.missing += unexplained;
+    this.rep.log(`Verificação ${srcPath}: origem ${result.source}, destino ${result.destination}, `
+      + `correspondem ${result.matched}, ignoradas por tamanho ${result.tooLarge}, `
+      + `em falta ${result.missing} (${unexplained} sem erro registado)`);
   }
 
   async copyAll(srcPath, dstPath, pending) {
@@ -249,6 +269,8 @@ class Migration {
       this.acc.failed += 1;
       totals.failed += 1;
       this.rep.log(`${srcPath}: uid ${msg.uid} falhou: ${describeError(err)}`);
+      this.rep.fail({ account: this.acc.label, folder: srcPath, uid: msg.uid, reason: describeError(err) });
+      this.folderFailed += 1;
     }
   }
 }
@@ -264,7 +286,7 @@ async function runMigration({ job, reporter, signal, clientFactory }) {
     }
   } catch (err) {
     if (err instanceof StopRequested) {
-      reporter.log('Parado pelo usuário');
+      reporter.log('Parado pelo utilizador');
       return 'stopped';
     }
     throw err;

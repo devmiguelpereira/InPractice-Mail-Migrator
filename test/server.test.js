@@ -15,11 +15,11 @@ const { FakeServer, factoryFor } = require('./helpers/fake-imap');
 
 const PASSWORD = 'correct horse';
 
-async function startApp({ allowPrivate = true } = {}) {
+async function startApp({ allowPrivate = true, trustProxy = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-srv-'));
   const base = loadConfig({
     DATA_DIR: dataDir, APP_SECRET: 'test-secret', APP_PASSWORD_HASH: hashPassword(PASSWORD),
-    ALLOW_PRIVATE_HOSTS: allowPrivate ? '1' : '0',
+    ALLOW_PRIVATE_HOSTS: allowPrivate ? '1' : '0', TRUST_PROXY: trustProxy ? '1' : '0',
   });
   const config = { ...base, allowedPorts: [143, 993] };
   const src = new FakeServer({ user: 'a', pass: 'b' }).addFolder('INBOX');
@@ -185,4 +185,37 @@ test('test-connection needs a session, rejects private hosts and insecure mode w
   assert.equal(blocked.res.status, 422);
   assert.match(blocked.json.error, /rede privada/);
   await strict.close();
+});
+
+test('with TRUST_PROXY the login lock follows the last X-Forwarded-For entry, not a spoofed first one', async () => {
+  const app = await startApp({ trustProxy: true });
+  const attempt = async (spoof) => (await fetch(`${app.base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `${spoof}, 203.0.113.9` },
+    body: JSON.stringify({ password: 'wrong' }),
+  })).status;
+  for (let i = 0; i < 5; i += 1) assert.equal(await attempt(`10.0.0.${i}`), 401);
+  assert.equal(await attempt('10.0.0.99'), 429); // locked despite a brand-new spoofed first entry
+  const ok = await fetch(`${app.base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.0.200, 203.0.113.9' },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  assert.equal(ok.status, 429);
+  await app.close();
+});
+
+test('the report and the full log download as attachments and need a session', async () => {
+  const app = await startApp();
+  const session = await login(app);
+  const { json } = await call(app, 'POST', '/api/jobs', { ...session, body: jobBody() });
+  await app.manager.live.get(json.id)?.promise;
+  for (const [action, type] of [['report', 'text/csv'], ['detail', 'text/csv'], ['log', 'text/plain']]) {
+    const res = await fetch(`${app.base}/api/jobs/${json.id}/${action}`, { headers: { Cookie: session.cookie } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), new RegExp(type));
+    assert.match(res.headers.get('content-disposition'), /attachment/);
+  }
+  assert.equal((await fetch(`${app.base}/api/jobs/${json.id}/report`)).status, 401);
+  await app.close();
 });

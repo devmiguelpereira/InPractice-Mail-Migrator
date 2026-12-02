@@ -33,7 +33,7 @@ async function validateEndpoint(input, label, config, lookup, allowInsecure = fa
   if (!config.allowedPorts.includes(port)) throw new HttpError(422, `${label}: porta não permitida (use ${config.allowedPorts.join(' ou ')})`);
   if (!SECURITY_MODES.includes(security)) throw new HttpError(422, `${label}: modo de segurança inválido`);
   if (security === 'none' && !allowInsecure) {
-    throw new HttpError(422, `${label}: sem TLS as senhas viajam em claro; confirme explicitamente (allowInsecure)`);
+    throw new HttpError(422, `${label}: sem TLS as palavras-passe viajam em claro; confirme explicitamente (allowInsecure)`);
   }
 
   let addresses;
@@ -74,6 +74,7 @@ function validateOptions(input) {
   return {
     verifyCert: raw.verifyCert !== false,
     dryRun: raw.dryRun === true,
+    keepCredentials: raw.keepCredentials === true,
     exclude: exclude.slice(0, MAX_EXCLUDES),
     maxSizeMb: Number.isFinite(maxSize) ? Math.max(0, Math.min(MAX_SIZE_MB, maxSize)) : 0,
   };
@@ -104,7 +105,7 @@ async function validateTestInput(input, config, lookup = dns.lookup) {
   return {
     endpoint,
     user: validateCredential(body.user, 'Utilizador'),
-    pass: validateCredential(body.pass, 'Senha'),
+    pass: validateCredential(body.pass, 'Palavra-passe'),
     verifyCert: body.verifyCert !== false,
   };
 }

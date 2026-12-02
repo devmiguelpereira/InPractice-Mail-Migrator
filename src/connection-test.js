@@ -9,7 +9,7 @@ const NETWORK_CODES = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|
 /** Maps a connection error to a message that is safe to show (never echoes credentials). */
 function friendlyMessage(err) {
   const code = String(err.code || err.name || '');
-  if (err.authenticationFailed) return 'Utilizador ou senha recusados pelo servidor';
+  if (err.authenticationFailed) return 'Utilizador ou palavra-passe recusados pelo servidor';
   if (CERT_CODES.test(code) || CERT_CODES.test(String(err.message))) {
     return 'Certificado SSL inválido; desmarque "Verificar certificados SSL" apenas se confiar neste servidor';
   }

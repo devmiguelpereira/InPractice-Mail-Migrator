@@ -6,6 +6,7 @@ const path = require('node:path');
 const { verifyPassword, randomToken, safeEqual } = require('./secure');
 const { validateJobInput, validateTestInput } = require('./validate');
 const { testConnection } = require('./connection-test');
+const { buildReport, buildDetailReport } = require('./report');
 const { defaultClientFactory } = require('./migrator');
 const { HttpError } = require('./errors');
 
@@ -25,7 +26,7 @@ const LOGIN_MAX_FAILS = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const LOGIN_DELAY_MS = 700;
 const MAX_CONCURRENT_TESTS = 4;
-const JOB_PATH = /^\/api\/jobs\/([a-f0-9]{16})(?:\/(stop|resume))?$/;
+const JOB_PATH = /^\/api\/jobs\/([a-f0-9]{16})(?:\/(stop|resume|report|detail|log))?$/;
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -42,12 +43,30 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
+function sendDownload(res, type, filename, text) {
+  const body = Buffer.from(text, 'utf8');
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': body.length,
+    'Content-Disposition': `attachment; filename="${filename}"`,
+  });
+  res.end(body);
+}
+
+function readTextOrEmpty(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > BODY_LIMIT) throw new HttpError(413, 'Requisição grande demais');
+    if (size > BODY_LIMIT) throw new HttpError(413, 'Pedido demasiado grande');
     chunks.push(chunk);
   }
   if (size === 0) return {};
@@ -66,8 +85,10 @@ function createServer({ config, store, manager }) {
   const sessions = new Map();
   const loginFails = new Map();
 
+  // The proxy appends the real client IP to the END of X-Forwarded-For; earlier entries are client-supplied
+  // and can be rotated freely to dodge the login lock, so only the last one is trusted.
   const clientIp = (req) => (config.trustProxy && req.headers['x-forwarded-for']
-    ? String(req.headers['x-forwarded-for']).split(',')[0].trim()
+    ? String(req.headers['x-forwarded-for']).split(',').pop().trim()
     : req.socket.remoteAddress) || '?';
 
   const isHttps = (req) => Boolean(req.socket.encrypted) || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https');
@@ -108,7 +129,7 @@ function createServer({ config, store, manager }) {
     recordLogin(ip, ok);
     if (!ok) {
       await new Promise((resolve) => setTimeout(resolve, LOGIN_DELAY_MS));
-      throw new HttpError(locked ? 429 : 401, locked ? 'Demasiadas tentativas; acesso temporariamente bloqueado' : 'Senha incorreta');
+      throw new HttpError(locked ? 429 : 401, locked ? 'Demasiadas tentativas; acesso temporariamente bloqueado' : 'Palavra-passe incorreta');
     }
     const token = randomToken();
     const csrf = randomToken();
@@ -152,7 +173,14 @@ function createServer({ config, store, manager }) {
   async function jobAction(req, res, id, action) {
     if (!store.exists(id)) throw new HttpError(404, 'Job não encontrado');
     if (req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, status: store.status(id, manager.isLive(id)), log: store.tailLog(id) });
+      const status = store.status(id, manager.isLive(id));
+      if (action === 'report') return sendDownload(res, 'text/csv; charset=utf-8', `relatorio-${id}.csv`, buildReport(status));
+      if (action === 'detail') {
+        const detail = { verification: store.readVerification(id), failures: store.readFailures(id) };
+        return sendDownload(res, 'text/csv; charset=utf-8', `detalhe-${id}.csv`, buildDetailReport(detail));
+      }
+      if (action === 'log') return sendDownload(res, 'text/plain; charset=utf-8', `log-${id}.txt`, readTextOrEmpty(store.logPath(id)));
+      return sendJson(res, 200, { ok: true, status, log: store.tailLog(id) });
     }
     if (req.method === 'DELETE') {
       if (manager.isLive(id)) throw new HttpError(409, 'Pare o job antes de apagar');
@@ -171,7 +199,9 @@ function createServer({ config, store, manager }) {
     if (req.method === 'POST' && pathname === '/api/login') return login(req, res);
     const session = sessionOf(req);
     if (pathname === '/api/session') {
-      return sendJson(res, 200, { ok: true, authenticated: Boolean(session), csrf: session ? session.csrf : null });
+      return sendJson(res, 200, {
+        ok: true, authenticated: Boolean(session), csrf: session ? session.csrf : null, credentialsTtlHours: config.credentialsTtlHours,
+      });
     }
     if (!session) throw new HttpError(401, 'Não autenticado');
     if (req.method !== 'GET') {
