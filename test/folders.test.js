@@ -81,3 +81,38 @@ test('planFolders maps Gmail system folders to roles and skips its virtual views
     { src: 'Clients/Acme', dst: 'INBOX.Clients.Acme' },
   ]);
 });
+
+test('manual folder rules win over roles, match case-insensitively, merge targets and use "/" for subfolders', () => {
+  const sent = String.fromCharCode(92) + 'Sent';
+  const src = [folder('INBOX'), folder('Clientes'), folder('Sent Items', '.', sent), folder('A'), folder('B')];
+  const dst = [folder('INBOX'), folder('INBOX.Sent', '.', sent)];
+  const folderMap = [
+    { from: 'clientes', to: 'Arquivo/Clientes' },
+    { from: 'Sent Items', to: 'Enviados' },
+    { from: 'A', to: 'Junto' },
+    { from: 'B', to: 'Junto' },
+  ];
+  const plan = planFolders(src, dst, { srcPrefix: '', dstPrefix: 'INBOX.', folderMap });
+  assert.deepEqual(plan, [
+    { src: 'INBOX', dst: 'INBOX' },
+    { src: 'Clientes', dst: 'INBOX.Arquivo.Clientes' },
+    { src: 'Sent Items', dst: 'INBOX.Enviados' }, // the manual rule beats the \Sent role match
+    { src: 'A', dst: 'INBOX.Junto' },
+    { src: 'B', dst: 'INBOX.Junto' },
+  ]);
+});
+
+test('a manual rule can use the path without the source prefix, and can rescue a Gmail virtual folder', () => {
+  const noselect = [String.fromCharCode(92) + 'Noselect'];
+  const prefixed = planFolders([folder('INBOX.Work', '.')], [folder('INBOX', '.')], {
+    srcPrefix: 'INBOX.', dstPrefix: 'INBOX.', folderMap: [{ from: 'Work', to: 'Trabalho' }],
+  });
+  assert.deepEqual(prefixed, [{ src: 'INBOX.Work', dst: 'INBOX.Trabalho' }]);
+  const all = String.fromCharCode(92) + 'All';
+  const gmail = planFolders(
+    [folder('[Gmail]', '/', undefined, noselect), folder('[Gmail]/All Mail', '/', all)],
+    [folder('INBOX', '.')],
+    { srcPrefix: '', dstPrefix: 'INBOX.', folderMap: [{ from: '[Gmail]/All Mail', to: 'Arquivo/Tudo' }] },
+  );
+  assert.deepEqual(gmail, [{ src: '[Gmail]/All Mail', dst: 'INBOX.Arquivo.Tudo' }]);
+});

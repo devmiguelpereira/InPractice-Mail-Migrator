@@ -8,6 +8,8 @@ const HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 const SECURITY_MODES = ['ssl', 'starttls', 'none'];
 const MAX_FIELD = 512;
 const MAX_EXCLUDES = 500;
+const MAX_FOLDER_RULES = 200;
+const MAX_RULE_PART = 200;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_SIZE_MB = 500;
 
@@ -77,6 +79,22 @@ function parseDay(value, label) {
   return text;
 }
 
+/** Lines "source => target" into [{from, to}]; a malformed line is an error, never silently dropped. */
+function parseFolderMap(text) {
+  const rules = [];
+  String(text || '').split(/\r?\n/).forEach((raw, index) => {
+    const line = raw.trim();
+    if (!line) return;
+    const parts = line.split('=>').map((part) => part.trim());
+    // eslint-disable-next-line no-control-regex
+    const bad = parts.length !== 2 || parts.some((p) => !p || p.length > MAX_RULE_PART || /[\u0000-\u001f]/.test(p));
+    if (bad) throw new HttpError(422, `Mapeamento de pastas, linha ${index + 1}: use "origem => destino"`);
+    rules.push({ from: parts[0], to: parts[1] });
+  });
+  if (rules.length > MAX_FOLDER_RULES) throw new HttpError(422, `Mapeamento de pastas: no máximo ${MAX_FOLDER_RULES} regras`);
+  return rules;
+}
+
 function validateOptions(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const since = parseDay(raw.since, 'Data inicial');
@@ -90,6 +108,7 @@ function validateOptions(input) {
     keepCredentials: raw.keepCredentials === true,
     since,
     until,
+    folderMap: parseFolderMap(raw.folderMap),
     exclude: exclude.slice(0, MAX_EXCLUDES),
     maxSizeMb: Number.isFinite(maxSize) ? Math.max(0, Math.min(MAX_SIZE_MB, maxSize)) : 0,
   };

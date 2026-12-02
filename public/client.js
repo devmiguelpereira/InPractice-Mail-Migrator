@@ -337,6 +337,7 @@ $('#form').onsubmit = async (event) => {
         dryRun: $('#dry').checked,
         maxSizeMb: Number($('#maxsize').value),
         exclude: excludeList(),
+        folderMap: $('#folderMap').value,
         since: $('#since').value,
         until: $('#until').value,
       },

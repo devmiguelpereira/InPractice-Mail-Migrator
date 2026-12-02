@@ -62,8 +62,9 @@ function isSelectable(folder) {
  * destination's folder with the same role, so "Sent Items" lands in "INBOX.Sent".
  */
 function planFolders(srcList, dstList, options = {}) {
-  const { srcPrefix = '', dstPrefix = '', exclude = [] } = options;
+  const { srcPrefix = '', dstPrefix = '', exclude = [], folderMap = [] } = options;
   const dstDelim = (dstList[0] && dstList[0].delimiter) || '/';
+  const manual = new Map(folderMap.map((rule) => [rule.from.toLowerCase(), rule.to]));
   const dstByRole = new Map();
   for (const f of dstList) {
     const rel = stripPrefix(f.path, dstPrefix);
@@ -75,10 +76,17 @@ function planFolders(srcList, dstList, options = {}) {
   const plan = [];
   for (const f of srcList) {
     if (!isSelectable(f) || isExcluded(f.path, exclude)) continue;
-    if (gmail && GMAIL_VIRTUAL_ROLES.includes(f.specialUse)) continue;
     // Gmail nests its system folders under "[Gmail]/": treat them as top-level so roles still match.
     const path = gmail ? stripGmailContainer(f.path, f.delimiter) : f.path;
     const rel = stripPrefix(path, srcPrefix);
+    // A manual rule wins over roles and automatic naming. "/" in the target means a subfolder, whatever
+    // delimiter the destination uses; several sources may point at the same target (they are merged).
+    const target = manual.get(f.path.toLowerCase()) || manual.get(rel.toLowerCase());
+    if (target) {
+      plan.push({ src: f.path, dst: mapFolder(target, '/', dstDelim, '', dstPrefix) });
+      continue;
+    }
+    if (gmail && GMAIL_VIRTUAL_ROLES.includes(f.specialUse)) continue; // only skipped when nobody mapped it on purpose
     const topLevel = !rel.includes(f.delimiter || '/');
     const roleTarget = topLevel && path.toUpperCase() !== 'INBOX' && f.specialUse
       ? dstByRole.get(f.specialUse)

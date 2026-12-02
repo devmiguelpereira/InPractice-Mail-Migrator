@@ -106,7 +106,7 @@ class Migration {
     const dstList = await this.dst.list();
     const srcPrefix = detectPrefix(srcList, this.src.namespace && this.src.namespace.prefix);
     const dstPrefix = detectPrefix(dstList, this.dst.namespace && this.dst.namespace.prefix);
-    const plan = planFolders(srcList, dstList, { srcPrefix, dstPrefix, exclude: this.opts.exclude });
+    const plan = planFolders(srcList, dstList, { srcPrefix, dstPrefix, exclude: this.opts.exclude, folderMap: this.opts.folderMap || [] });
     const dstPaths = new Set(dstList.map((f) => f.path));
     this.rep.status.folderTotal = plan.length;
     for (const [n, folder] of plan.entries()) {

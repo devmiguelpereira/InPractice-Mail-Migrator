@@ -32,3 +32,12 @@ test('the folder exclusion list can hold a whole folder picker selection', async
   const result = await validateJobInput(body({ exclude: names }), config, lookup);
   assert.equal(result.options.exclude.length, 300);
 });
+
+test('folder mapping rules are parsed, and a malformed line is an error rather than ignored', async () => {
+  const ok = await validateJobInput(body({ folderMap: 'Clientes => Arquivo/Clientes\n\n  A=>B  ' }), config, lookup);
+  assert.deepEqual(ok.options.folderMap, [{ from: 'Clientes', to: 'Arquivo/Clientes' }, { from: 'A', to: 'B' }]);
+  assert.deepEqual((await validateJobInput(body(), config, lookup)).options.folderMap, []);
+  for (const bad of ['sem seta', 'so origem =>', '=> so destino', 'a => b => c']) {
+    await assert.rejects(validateJobInput(body({ folderMap: bad }), config, lookup), { status: 422 });
+  }
+});

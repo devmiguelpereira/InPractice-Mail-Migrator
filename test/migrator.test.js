@@ -314,3 +314,12 @@ test('the date window copies only messages that arrived inside it, and verificat
   assert.equal(status.totals.missing, 0);
   assert.match(log, /filtro de datas aplicado \(4 de 6 mensagens\)/);
 });
+
+test('a manual folder rule sends the folder to the chosen destination, creating it', async () => {
+  const servers = buildServers();
+  const { final, status } = await run(makeJob({ folderMap: [{ from: 'Café', to: 'Cafes/Pequenos' }] }), servers);
+  assert.equal(final, 'done');
+  assert.deepEqual(servers.dst.subjects('INBOX.Cafes.Pequenos'), ['cafe']);
+  assert.equal(servers.dst.folders.has('INBOX.Café'), false);
+  assert.equal(status.totals.missing, 0); // verification follows the mapped destination
+});

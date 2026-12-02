@@ -71,6 +71,9 @@ Para gerar o hash no próprio servidor: no topo da página da aplicação o cPan
 - **Importar CSV** de contas (`src_user, src_pass, dst_user, dst_pass`; separador `,` ou `;`; cabeçalho opcional).
 - **Escolha de pastas**: depois de "Testar ligação" na origem aparece a lista de pastas com caixas; as desmarcadas são excluídas (somam-se aos padrões de "Pastas a ignorar").
 - **Filtro por data** (desde / até, inclusive): só copia mensagens cuja data de chegada está na janela; as restantes ficam na origem e não contam como falta na verificação.
+- **Mapear pastas**: regras `origem => destino` (uma por linha; `/` separa subpastas, e a aplicação converte para o
+  separador e o prefixo do destino). Têm prioridade sobre o mapeamento automático; várias origens podem apontar para o
+  mesmo destino (ficam juntas, sem duplicados). Não há "uma pasta para várias".
 - **Validar todas as contas**: testa o login de cada linha (origem e destino) antes de lançar; as linhas ficam a verde ou a vermelho, com o motivo.
 - **Relatório** (resumo por conta), **Detalhe (CSV)** (verificação por pasta e lista de falhas por mensagem) e **Log completo**, descarregáveis por job (CSV com `;`).
 - **Sincronizar de novo**: disponível enquanto as credenciais estiverem guardadas (opção "Manter as credenciais

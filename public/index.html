@@ -119,6 +119,9 @@
       </div>
       <label class="gap">Pastas a ignorar (uma por linha, aceita *)</label>
       <textarea id="exclude" rows="2" placeholder="Spam&#10;Trash"></textarea>
+      <label class="gap">Mapear pastas (uma regra por linha: <code>origem =&gt; destino</code>; use <code>/</code> para subpastas)</label>
+      <textarea id="folderMap" rows="2" placeholder="Clientes =&gt; Arquivo/Clientes&#10;Sent Items =&gt; Enviados"></textarea>
+      <p class="mute">A regra manual tem prioridade sobre o mapeamento automático. Várias pastas podem apontar para o mesmo destino (ficam juntas, sem duplicados).</p>
       <p id="formError" class="err"></p>
       <button class="primary" type="submit">Iniciar migração</button>
       <span class="mute">Pode ser repetida: e-mails já existentes no destino são ignorados.</span>
