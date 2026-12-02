@@ -250,24 +250,30 @@ class Migration {
     }
   }
 
-  async copyMessage(msg, srcPath, dstPath) {
+  countCopied(bytes) {
     const totals = this.rep.status.totals;
+    this.acc.copied += 1;
+    this.acc.bytes += bytes;
+    totals.copied += 1;
+    totals.bytes += bytes;
+  }
+
+  async copyMessage(msg, srcPath, dstPath) {
+    if (this.opts.dryRun) {
+      this.countCopied(msg.size); // the listing already gave the size: a dry run downloads nothing
+      return;
+    }
     try {
       const full = await this.src.fetchOne(String(msg.uid), { source: true, flags: true, internalDate: true }, { uid: true });
       if (!full || !full.source) throw Object.assign(new Error('mensagem não encontrada na origem'), { serverResponseCode: 'NONEXISTENT' });
-      if (!this.opts.dryRun) {
-        const flags = [...(full.flags || [])].filter((f) => f !== '\\Recent');
-        const result = await this.dst.append(dstPath, full.source, flags, full.internalDate);
-        if (!result) throw Object.assign(new Error('APPEND recusado'), { serverResponseCode: 'REFUSED' });
-      }
-      this.acc.copied += 1;
-      this.acc.bytes += full.source.length;
-      totals.copied += 1;
-      totals.bytes += full.source.length;
+      const flags = [...(full.flags || [])].filter((f) => f !== '\\Recent');
+      const result = await this.dst.append(dstPath, full.source, flags, full.internalDate);
+      if (!result) throw Object.assign(new Error('APPEND recusado'), { serverResponseCode: 'REFUSED' });
+      this.countCopied(full.source.length);
     } catch (err) {
       if (!isServerRefusal(err)) throw err;
       this.acc.failed += 1;
-      totals.failed += 1;
+      this.rep.status.totals.failed += 1;
       this.rep.log(`${srcPath}: uid ${msg.uid} falhou: ${describeError(err)}`);
       this.rep.fail({ account: this.acc.label, folder: srcPath, uid: msg.uid, reason: describeError(err) });
       this.folderFailed += 1;

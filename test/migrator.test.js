@@ -257,3 +257,18 @@ test('a dry run does not verify anything', async () => {
   assert.equal(log.includes('Verificação'), false);
   assert.equal(status.totals.missing, 0);
 });
+
+test('a dry run downloads no message bodies and still reports the volume', async () => {
+  const servers = buildServers();
+  const client = factoryFor({ 'src.test': servers.src, 'dst.test': servers.dst });
+  const guarded = (ep, auth, opts) => {
+    const c = client(ep, auth, opts);
+    if (ep.host === 'src.test') c.fetchOne = async () => { throw new Error('a dry run must not download'); };
+    return c;
+  };
+  const { final, status } = await runWith(makeJob({ dryRun: true }), guarded);
+  assert.equal(final, 'done');
+  assert.equal(status.totals.copied, 5);
+  assert.equal(status.totals.failed, 0);
+  assert.ok(status.totals.bytes > 0);
+});
